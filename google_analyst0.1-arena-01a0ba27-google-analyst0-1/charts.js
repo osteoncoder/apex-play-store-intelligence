@@ -1,0 +1,408 @@
+/* ================================================================
+   charts.js — Plotly rendering for KPI strip + charts 01-06
+   All values are computed from DF (cleaned rows) — there are no
+   hardcoded chart values anywhere in this file.
+   Depends on data.js (PURPLE_SCALE, loadApps, helpers).
+   Bootstrapping happens in ml_dashboard.js.
+   ================================================================ */
+
+let DF = [];          // cleaned rows (set by bootstrap in ml_dashboard.js)
+let APP_SOURCE = '';  // human-readable dataset source
+let APP_IS_SAMPLE = false;
+
+/* ---------------- shared Plotly theme (aurora, unchanged) ---------------- */
+const FONT = {family:'Inter, sans-serif', color:'#b1a8cf', size:12};
+const AX = {
+  gridcolor:'rgba(168,85,247,0.08)', zerolinecolor:'rgba(168,85,247,0.15)',
+  linecolor:'rgba(168,85,247,0.2)', tickfont:{color:'#8f86ac'},
+};
+const layoutBase = {
+  paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)', font:FONT,
+  margin:{t:16,l:60,r:24,b:64},
+  xaxis:{...AX}, yaxis:{...AX},
+  hoverlabel:{bgcolor:'#181432', bordercolor:'#a855f7', font:{color:'#f3f0ff', family:'Inter, sans-serif'}},
+};
+const legendV = {orientation:'v', x:1.02, y:1, font:{color:'#b1a8cf', size:11}, bgcolor:'rgba(0,0,0,0)'};
+const legendH = {orientation:'h', y:-0.22, x:0.5, font:{color:'#b1a8cf', size:11}, bgcolor:'rgba(0,0,0,0)'};
+const CONFIG = {displayModeBar:false, responsive:true};
+
+function gap(el, title, bodyHTML){
+  el.innerHTML = `<div class="data-gap"><h3>${title}</h3><p>${bodyHTML}</p></div>`;
+}
+function banner(el, html){
+  el.insertAdjacentHTML('afterbegin', `<div class="gap-banner">${html}</div>`);
+}
+
+/* ================================================================
+   KPI STRIP — actual computed values only (no invented deltas)
+   ================================================================ */
+function renderKPIs(){
+  const n = DF.length;
+  const cats = new Set(DF.map(d=>d.category)).size;
+  const inst = DF.filter(d=>isFinite(d.installs));
+  const sumInst = sum(inst.map(d=>d.installs));
+  const rated = DF.filter(d=>isFinite(d.rating));
+  const avgR = rated.length ? sum(rated.map(d=>d.rating))/rated.length : NaN;
+  const sumRev = sum(DF.map(d=>d.reviews));
+
+  const kpis = [
+    {label:'Apps in dataset',      value:n.toLocaleString(),        note:`across ${cats} categories`,          glow:'var(--purple-neon)'},
+    {label:'Reported installs',    value:fmtCompact(sumInst),       note:'sum of band lower bounds',           glow:'var(--cyan)'},
+    {label:'Average rating',       value:isNaN(avgR)?'—':avgR.toFixed(2)+' / 5', note:`mean of ${rated.length} app ratings`, glow:'var(--pink)'},
+    {label:'Total reviews',        value:fmtCompact(sumRev),        note:'sum of review counts',               glow:'var(--amber)'},
+  ];
+  document.getElementById('kpiGrid').innerHTML = kpis.map(k=>`
+    <div class="kpi-card" style="--kpi-glow:${k.glow}">
+      <div class="kpi-label"><span class="ico"></span>${k.label}</div>
+      <div class="kpi-value">${k.value}</div>
+      <div class="kpi-note">${k.note}</div>
+    </div>`).join('');
+}
+
+/* ================================================================
+   CHART 1 — Quality Benchmark (kept: valid data-driven scatter)
+   Size vs rating, bubble area ∝ reported installs (band lower bound).
+   ================================================================ */
+function renderChart1(){
+  const el = document.getElementById('chart1');
+  const rows = DF.filter(d => isFinite(d.installs) && d.installs>=1000 && isFinite(d.rating) && isFinite(d.size_mb));
+  if(!rows.length){
+    gap(el, 'No apps to plot', 'Filter requires ≥1,000 reported installs and known size and rating.');
+    return;
+  }
+  const cats = [...new Set(rows.map(d=>d.category))].sort();
+  const traces = cats.map((cat,i)=>{
+    const r = rows.filter(d=>d.category===cat);
+    const sizes = r.map(d=>Math.sqrt(d.installs)/9);
+    return {
+      x:r.map(d=>d.size_mb), y:r.map(d=>d.rating), mode:'markers', type:'scatter', name:cat,
+      marker:{
+        size:sizes, sizemode:'area',
+        sizeref: 2.0*Math.max(...sizes)/(40**2), sizemin:4,
+        color:PURPLE_SCALE[i%PURPLE_SCALE.length], opacity:0.75,
+        line:{width:1, color:'rgba(255,255,255,0.25)'},
+      },
+      customdata: r.map(d=>`${d.app}<br>Installs (band lower bound): ${d.installs.toLocaleString()}`),
+      hovertemplate: '%{customdata}<br>Size: %{x:.1f} MB · Rating: %{y:.2f}<extra>'+cat+'</extra>',
+    };
+  });
+  Plotly.newPlot(el, traces, {
+    ...layoutBase,
+    margin:{t:16,l:60,r:130,b:56},
+    legend:legendV,
+    xaxis:{...AX, title:{text:'App size (MB)', font:{color:'#8f86ac', size:12}}},
+    yaxis:{...AX, title:{text:'User rating (1–5)', font:{color:'#8f86ac', size:12}}},
+  }, CONFIG);
+}
+
+/* ================================================================
+   CHART 2 — Feature Correlation (replaces fabricated "Global Reach")
+   No location data exists in the dataset, so no map is shown.
+   Pearson matrix over genuine numeric columns; log1p for skew.
+   ================================================================ */
+function renderChart2(){
+  const el = document.getElementById('chart2');
+  const cols = [
+    {label:'Rating',           get:d=>isFinite(d.rating)   ? d.rating : NaN},
+    {label:'log1p(Reviews)',   get:d=>isFinite(d.reviews)  ? Math.log1p(d.reviews) : NaN},
+    {label:'log1p(Installs)',  get:d=>isFinite(d.installs) ? Math.log1p(d.installs) : NaN},
+    {label:'Size (MB)',        get:d=>isFinite(d.size_mb)  ? d.size_mb : NaN},
+  ];
+  if(DF.some(d=>isNum(d.price) && d.price>0) || DF.some(d=>d.price===0)) cols.push({label:'Price ($)', get:d=>isNum(d.price)?d.price:NaN});
+  if(DF.some(d=>isFinite(d.sentiment))) cols.push({label:'Subjectivity', get:d=>isFinite(d.sentiment)?d.sentiment:NaN});
+
+  // keep columns with >=3 valid values and non-zero variance
+  const kept = cols.filter(c=>{
+    const vals = DF.map(c.get).filter(isFinite);
+    return vals.length>=3 && (Math.max(...vals) - Math.min(...vals)) > 0;
+  });
+  const dropped = cols.filter(c=>!kept.includes(c)).map(c=>c.label);
+  if(kept.length < 2){
+    gap(el, 'Not enough numeric columns', 'A correlation matrix needs at least two non-constant numeric columns.');
+    return;
+  }
+
+  const labels = kept.map(c=>c.label);
+  const z = kept.map(a => kept.map(b => {
+    const pairs = DF.map(d=>[a.get(d), b.get(d)]).filter(p=>isFinite(p[0]) && isFinite(p[1]));
+    return pearson(pairs);
+  }));
+
+  const ann = [];
+  z.forEach((row,i)=>row.forEach((v,j)=>{
+    ann.push({x:labels[j], y:labels[i],
+      text: isFinite(v) ? v.toFixed(2) : '—',
+      showarrow:false, font:{color:'#e9e4f7', size:11, family:'JetBrains Mono'}});
+  }));
+
+  Plotly.newPlot(el, [{
+    type:'heatmap', x:labels, y:labels, z:z.map(r=>r.map(v=>isFinite(v)?v:null)),
+    colorscale:[[0,'#2dd4ea'],[0.5,'#141126'],[1,'#f472b6']],
+    zmin:-1, zmax:1, zmid:0,
+    hovertemplate:'%{y} × %{x}<br>r = %{z}<extra></extra>',
+    colorbar:{title:{text:'Pearson r', side:'right', font:{color:'#8f86ac'}}, tickfont:{color:'#8f86ac'},
+              len:0.8, thickness:14, outlinewidth:0},
+    xgap:2, ygap:2,
+  }], {
+    ...layoutBase,
+    margin:{t:16,l:130,r:80,b:96},
+    xaxis:{...AX, tickangle:-28},
+    yaxis:{...AX, autorange:'reversed'},
+    annotations:ann,
+  }, CONFIG);
+  const note = document.getElementById('chart2note');
+  if(note){
+    note.textContent = `Pearson r on ${DF.length} cleaned apps (log1p applied to skewed Reviews/Installs).`
+      + ` Correlation = association, not causation.`
+      + (dropped.length ? ` Constant/absent columns excluded: ${dropped.join(', ')}.` : '');
+  }
+}
+
+/* ================================================================
+   CHART 3 — Apps by Last-Updated Month (replaces fabricated
+   "Category Trajectory"). Snapshot of each app's latest update
+   date only — NOT update history, NOT monthly install history.
+   ================================================================ */
+function renderChart3(){
+  const el = document.getElementById('chart3');
+  const dated = DF.filter(d=>d.last_updated);
+  if(!dated.length){
+    gap(el, 'No “Last Updated” column in the current dataset',
+      'This section needs a real update-date column and the loaded dataset has none '
+      + '(or none parsed), so a last-updated-month chart cannot be computed honestly. '
+      + 'The primary dataset used by this project '
+      + '(<code>data/playstore_sample.csv</code>, or the full 2.31M-row file from '
+      + '<code>python fetch_dataset.py</code>) carries a “Last Updated” column → '
+      + '<code>python clean.py</code>; this section then renders '
+      + '<em>Apps by Last-Updated Month</em> — a snapshot of each app’s latest '
+      + 'update date, not a full update or install history.');
+    return;
+  }
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const months = new Map(); // 'YYYY-MM' -> {category -> count}
+  dated.forEach(d=>{
+    const dt = d.last_updated;
+    const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth()+1).padStart(2,'0')}`;
+    if(!months.has(key)) months.set(key, {});
+    const bucket = months.get(key);
+    bucket[d.category] = (bucket[d.category]||0) + 1;
+  });
+  const sortedKeys = [...months.keys()].sort();
+  const xLabels = sortedKeys.map(k=>{
+    const [yy, mm] = k.split('-');
+    return MONTHS[parseInt(mm,10)-1] + ' ’' + yy.slice(2);
+  });
+  const catCount = {};
+  dated.forEach(d=>{ catCount[d.category] = (catCount[d.category]||0)+1; });
+  const topCats = Object.entries(catCount).sort((a,b)=>b[1]-a[1]).slice(0,8).map(e=>e[0]);
+  const cats = [...topCats];
+  if(Object.keys(catCount).length > 8) cats.push('Other');
+
+  const countFor = (cat, k) => {
+    const m = months.get(k);
+    if(cat === 'Other') return Object.entries(m).filter(([c])=>!topCats.includes(c)).reduce((s,[,v])=>s+v,0);
+    return m[cat] || 0;
+  };
+  const traces = cats.map((cat,i)=>({
+    x:xLabels,
+    y:sortedKeys.map(k=>countFor(cat, k)),
+    type:'bar', name:cat, stackgroup:'one',
+    marker:{color:PURPLE_SCALE[i%PURPLE_SCALE.length], line:{width:0}},
+    customdata:xLabels.map((lab,j)=>`${lab} · ${sortedKeys[j]}`),
+    hovertemplate: cat + '<br>%{x}<br>%{y} apps<extra></extra>',
+  }));
+
+  Plotly.newPlot(el, traces, {
+    ...layoutBase,
+    margin:{t:16,l:60,r:24,b:78},
+    legend:legendH,
+    barmode:'stack',
+    xaxis:{...AX, title:{text:'Month of each app’s latest update (snapshot)', font:{color:'#8f86ac', size:12}}},
+    yaxis:{...AX, title:{text:'Number of apps', font:{color:'#8f86ac', size:12}}},
+  }, CONFIG);
+}
+
+/* ================================================================
+   CHART 4 — Rating Distribution (replaces fabricated
+   "Market Expansion" cumulative-install projection)
+   ================================================================ */
+function renderChart4(){
+  const el = document.getElementById('chart4');
+  const ratings = DF.filter(d=>isFinite(d.rating)).map(d=>d.rating);
+  if(!ratings.length){
+    gap(el, 'No valid ratings in the current dataset', 'A rating distribution needs at least one app with a rating in 1–5.');
+    return;
+  }
+  const BIN = 0.25, LO = 1, HI = 5;
+  const nb = Math.round((HI-LO)/BIN);
+  const counts = new Array(nb).fill(0);
+  ratings.forEach(r=>{
+    let i = Math.floor((r-LO)/BIN);
+    i = Math.max(0, Math.min(nb-1, i));
+    counts[i] += 1;
+  });
+  const centers = counts.map((_,i)=> LO + (i+0.5)*BIN);
+  const total = ratings.length;
+  Plotly.newPlot(el, [{
+    x:centers, y:counts, type:'bar',
+    marker:{color:centers.map((_,i)=>PURPLE_SCALE[(i*2)%PURPLE_SCALE.length]),
+            line:{color:'rgba(5,4,12,0.6)', width:1}},
+    text:counts.map(c=>c||''), textposition:'outside',
+    textfont:{color:'#b1a8cf', family:'JetBrains Mono', size:11},
+    customdata: centers.map((c,i)=>`${(LO+i*BIN).toFixed(2)}–${(LO+(i+1)*BIN).toFixed(2)} · ${counts[i]} apps (${(100*counts[i]/total).toFixed(1)}%)`),
+    hovertemplate: '%{customdata}<extra></extra>',
+  }], {
+    ...layoutBase,
+    margin:{t:30,l:60,r:24,b:56},
+    bargap:0.12,
+    xaxis:{...AX, title:{text:'App rating (1–5)', font:{color:'#8f86ac', size:12}}},
+    yaxis:{...AX, title:{text:'Number of apps', font:{color:'#8f86ac', size:12}}},
+  }, CONFIG);
+}
+
+/* ================================================================
+   CHART 5 — Category scatter: total reviews (log) vs avg rating
+   (replaces the shared-log-axis grouped bar). Categories with a
+   zero total review count are excluded from the log axis and
+   counted in the note.
+   ================================================================ */
+function renderChart5(){
+  const el = document.getElementById('chart5');
+  const byCat = new Map();
+  DF.forEach(d=>{
+    if(!byCat.has(d.category)) byCat.set(d.category, {n:0, sumRev:0, sumRating:0, nRating:0});
+    const o = byCat.get(d.category);
+    o.n += 1;
+    o.sumRev += d.reviews;
+    if(isFinite(d.rating)){ o.sumRating += d.rating; o.nRating += 1; }
+  });
+  let zeroRev = 0, noRating = 0;
+  const pts = [];
+  for(const [cat, o] of byCat){
+    if(o.sumRev <= 0){ zeroRev += 1; continue; }
+    if(o.nRating === 0){ noRating += 1; continue; }
+    pts.push({cat, n:o.n, sumRev:o.sumRev, avg:o.sumRating/o.nRating});
+  }
+  if(!pts.length){
+    gap(el, 'No category has both reviews and a rating', 'A reviews-vs-rating scatter needs at least one such category.');
+    return;
+  }
+  const order = [...pts].sort((a,b)=>b.sumRev-a.sumRev).map(p=>p.cat);
+  Plotly.newPlot(el, [{
+    x:pts.map(p=>p.sumRev), y:pts.map(p=>p.avg), type:'scatter', mode:'markers+text',
+    text:pts.map(p=>p.cat), textposition:'top center',
+    textfont:{color:'#cfc6e8', size:11},
+    customdata:pts.map(p=>`${p.n} app${p.n>1?'s':''} · Σ reviews ${p.sumRev.toLocaleString()} · avg rating ${p.avg.toFixed(2)} (unweighted mean of app ratings)`),
+    marker:{
+      size:pts.map(p=>10+3*Math.sqrt(p.n)),
+      color:pts.map(p=>PURPLE_SCALE[order.indexOf(p.cat)%PURPLE_SCALE.length]),
+      opacity:0.85, line:{width:1.5, color:'rgba(5,4,12,0.5)'},
+    },
+    hovertemplate:'%{text}<br>%{customdata}<br>Total reviews: %{x:,.0f}<extra></extra>',
+  }], {
+    ...layoutBase,
+    margin:{t:16,l:70,r:24,b:64},
+    xaxis:{...AX, type:'log', title:{text:'Total reviews per category (log scale)', font:{color:'#8f86ac', size:12}}},
+    yaxis:{...AX, title:{text:'Average rating (unweighted mean of apps)', font:{color:'#8f86ac', size:12}}},
+  }, CONFIG);
+  const note = document.getElementById('chart5note');
+  if(note){
+    note.textContent = `x = Σ review counts per category (log scale); y = unweighted mean of the category’s app ratings. `
+      + (zeroRev ? `${zeroRev} categor${zeroRev>1?'ies':'y'} with zero total reviews excluded from the log axis. ` : '')
+      + (noRating ? `${noRating} with no ratings excluded.` : '');
+  }
+}
+
+/* ================================================================
+   CHART 6 — Pricing Mix (replaces fabricated revenue estimate).
+   A Price column is required; listed price is a price tag, NOT
+   observed revenue, so no revenue is ever estimated. Without
+   pricing data this section shows an explicit data gap.
+   ================================================================ */
+function renderChart6(){
+  const el = document.getElementById('chart6');
+  const el6b = document.getElementById('chart6b');
+  const hasPricing = DF.some(d=>isNum(d.price) && d.price>0);
+
+  if(!hasPricing){
+    el6b.style.display = 'none';
+    banner(el.parentElement,
+      '<strong>No Price column in the current dataset.</strong> Pricing and revenue cannot be shown '
+      + 'honestly, so no figures are invented. The original version estimated paid revenue as '
+      + '“5% of free installs × $2.99” — that was a fabricated estimate and has been removed. '
+      + 'Legitimate zero prices are preserved as $0.00, never replaced. Until a dataset with a '
+      + 'Price column is loaded, this section counts apps per category instead.');
+  }
+
+  const byCat = new Map();
+  DF.forEach(d=>{
+    if(!byCat.has(d.category)) byCat.set(d.category, {free:0, paid:0, prices:[]});
+    const o = byCat.get(d.category);
+    if(isNum(d.price) && d.price>0){ o.paid += 1; o.prices.push(d.price); }
+    else if(isNum(d.price) && d.price===0) o.free += 1;
+  });
+  const top = [...byCat.entries()].sort((a,b)=>(b[1].free+b[1].paid)-(a[1].free+a[1].paid)).slice(0,8);
+  const cats = top.map(e=>e[0]);
+  const traceFree = {
+    x:cats, y:cats.map(c=>byCat.get(c).free), type:'bar', name:'Free apps (price = $0.00)',
+    marker:{color:'#a855f7'},
+    customdata:cats.map(c=>`Free apps (price = $0.00): ${byCat.get(c).free}`),
+    hovertemplate:'%{customdata}<extra></extra>',
+  };
+  if(hasPricing){
+    el6b.style.display = '';
+    const tracePaid = {
+      x:cats, y:cats.map(c=>byCat.get(c).paid), type:'bar', name:'Paid apps',
+      marker:{color:'#2dd4ea'},
+      customdata:cats.map(c=>`Paid apps (listed price > $0): ${byCat.get(c).paid}`),
+      hovertemplate:'%{customdata}<extra></extra>',
+    };
+    Plotly.newPlot(el, [traceFree, tracePaid], {
+      ...layoutBase,
+      margin:{t:16,l:60,r:24,b:88},
+      legend:legendH, barmode:'group',
+      xaxis:{...AX, tickangle:-30},
+      yaxis:{...AX, title:{text:'Number of apps', font:{color:'#8f86ac', size:12}}},
+    }, CONFIG);
+    const paidCats = cats.filter(c=>byCat.get(c).prices.length);
+    Plotly.newPlot(el6b, [{
+      x:paidCats.map(c=>mean(byCat.get(c).prices).toFixed(2)),
+      y:paidCats,
+      type:'bar', orientation:'h',
+      marker:{color:'#fbbf62'},
+      customdata:paidCats.map(c=>`Mean listed price: $${mean(byCat.get(c).prices).toFixed(2)} over ${byCat.get(c).prices.length} paid apps`),
+      hovertemplate:'%{customdata}<extra></extra>',
+      text:paidCats.map(c=>'$'+mean(byCat.get(c).prices).toFixed(2)), textposition:'outside',
+      textfont:{color:'#b1a8cf', family:'JetBrains Mono', size:11},
+    }], {
+      ...layoutBase,
+      margin:{t:40,l:120,r:40,b:40},
+      xaxis:{...AX, title:{text:'Mean listed price ($) — a price tag, NOT observed revenue', font:{color:'#8f86ac', size:11}}},
+      yaxis:{...AX, autorange:'reversed'},
+      annotations:[{x:0.02, y:1.08, xref:'paper', yref:'paper', showarrow:false,
+        text:'Mean listed price per category (paid apps only)', font:{color:'#fbbf62', family:'JetBrains Mono', size:11}}],
+    }, CONFIG);
+  } else {
+    Plotly.newPlot(el, [traceFree], {
+      ...layoutBase,
+      margin:{t:16,l:60,r:24,b:88},
+      barmode:'group',
+      xaxis:{...AX, tickangle:-30},
+      yaxis:{...AX, title:{text:'Number of apps', font:{color:'#8f86ac', size:12}}},
+    }, CONFIG);
+  }
+}
+
+/* ---------------- chart registry + resize ---------------- */
+const CHART_RENDERERS = {
+  chart1: renderChart1, chart2: renderChart2, chart3: renderChart3,
+  chart4: renderChart4, chart5: renderChart5, chart6: renderChart6,
+};
+function renderCharts(){
+  for(const id of Object.keys(CHART_RENDERERS)) CHART_RENDERERS[id]();
+}
+window.addEventListener('resize', ()=>{
+  document.querySelectorAll('[id^="chart"], #chart_confusion, #chart_importance').forEach(el=>{
+    if(el && el.data) Plotly.Plots.resize(el);
+  });
+});

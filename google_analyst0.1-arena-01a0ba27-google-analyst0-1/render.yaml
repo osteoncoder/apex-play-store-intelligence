@@ -1,0 +1,22 @@
+# Render blueprint — does not deploy until you connect the repo in Render.
+# Attach a persistent disk for DATABASE_PATH and UPLOAD_DIR. SQLite on
+# ephemeral storage will lose accounts on every restart.
+services:
+  - type: web
+    name: apex-play-intelligence
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers
+    envVars:
+      - key: APEX_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: true
+      - key: DATABASE_PATH
+        value: /var/data/workspace.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+    disk:
+      name: apex-data
+      mountPath: /var/data
+      sizeGB: 1

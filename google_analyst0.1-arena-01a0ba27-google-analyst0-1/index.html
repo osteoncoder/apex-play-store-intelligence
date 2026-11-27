@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>APEX &mdash; Play Store Intelligence</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.32.0/plotly.min.js"></script>
+</head>
+<body>
+
+<div class="aurora"><span></span><span></span><span></span><span></span></div>
+<div class="noise"></div>
+
+<button class="nav-open" id="navOpen" type="button" aria-label="Open menu">☰</button>
+<div class="nav-backdrop" id="navBackdrop"></div>
+
+<div class="shell" id="appShell">
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand-row">
+      <div class="brand">
+        <div class="brand-mark">A</div>
+        <div class="brand-copy">
+          <div class="brand-name">APEX</div>
+          <div class="brand-sub">Store Intelligence</div>
+        </div>
+      </div>
+      <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Collapse sidebar">«</button>
+    </div>
+
+    <nav class="sidebar-nav" aria-label="Primary">
+      <div>
+        <div class="nav-group-label">Main Menu</div>
+        <ul class="nav-list">
+          <li><a href="#/overview" data-route="overview" class="active"><span class="dot"></span><span class="nav-text">Overview</span></a></li>
+          <li><a href="#/explorer" data-route="explorer"><span class="dot"></span><span class="nav-text">App Explorer</span></a></li>
+          <li><a href="#/compare" data-route="compare"><span class="dot"></span><span class="nav-text">App Comparison</span></a></li>
+          <li><a href="#/categories" data-route="categories"><span class="dot"></span><span class="nav-text">Category Analysis</span></a></li>
+          <li><a href="#/market" data-route="market"><span class="dot"></span><span class="nav-text">Market Analysis</span></a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="nav-group-label">Intelligence</div>
+        <ul class="nav-list">
+          <li><a href="#/insights" data-route="insights"><span class="dot"></span><span class="nav-text">AI Insights</span></a></li>
+          <li><a href="#/rating-pred" data-route="rating-pred"><span class="dot"></span><span class="nav-text">Rating Predictor</span></a></li>
+          <li><a href="#/tier-pred" data-route="tier-pred"><span class="dot"></span><span class="nav-text">Install Classifier</span></a></li>
+          <li><a href="#/model-perf" data-route="model-perf"><span class="dot"></span><span class="nav-text">Model Performance</span></a></li>
+          <li><a href="#/anomalies" data-route="anomalies"><span class="dot"></span><span class="nav-text">Anomaly Detection</span></a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="nav-group-label">Workspace</div>
+        <ul class="nav-list">
+          <li><a href="#/history" data-route="history"><span class="dot"></span><span class="nav-text">Prediction History</span></a></li>
+          <li><a href="#/watchlist" data-route="watchlist"><span class="dot"></span><span class="nav-text">My Watchlist</span></a></li>
+          <li><a href="#/reports" data-route="reports"><span class="dot"></span><span class="nav-text">Reports</span></a></li>
+          <li><a href="#/data" data-route="data"><span class="dot"></span><span class="nav-text">Data Management</span></a></li>
+          <li><a href="#/settings" data-route="settings"><span class="dot"></span><span class="nav-text">Settings</span></a></li>
+          <li><a href="#/about" data-route="about"><span class="dot"></span><span class="nav-text">About APEX</span></a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="pipeline-tag"><span class="pulse"></span><span class="nav-text">ETL · scikit-learn pipelines</span></div>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <main>
+
+    <div class="workspace-bar" id="workspaceBar">
+      <div class="ds-chip" id="datasetChip" title="Active analysis catalog">Dataset: APEX default</div>
+      <div class="busy-chip" id="globalBusy" hidden>Working…</div>
+      <div class="ws-actions">
+        <button type="button" class="icon-btn" id="alertBell" aria-label="Alert center">
+          Alerts <span class="badge" id="alertBadge" hidden>0</span>
+        </button>
+        <button type="button" class="icon-btn" id="accountBtn">Sign in</button>
+      </div>
+    </div>
+    <div class="alert-panel" id="alertPanel" hidden></div>
+
+    <div id="view-overview" class="view is-active" data-view="overview">
+    <div class="topbar" id="overview">
+      <div>
+        <div class="eyebrow">Google Play Store &middot; Analytics Dashboard</div>
+        <h1 class="page-title">App Ecosystem Intelligence</h1>
+        <p class="page-sub">A live view over the cleaned dataset &mdash; ratings, reported installs, size and
+        category dynamics, plus two machine-learning models trained with scikit-learn.</p>
+      </div>
+      <div class="overview-tools">
+        <div class="refresh-chip"><span id="rowCount">&mdash;</span> records &middot; <span id="runTime"></span></div>
+        <button type="button" class="btn-ghost" id="customizeDash">Customize</button>
+        <button type="button" class="btn-ghost" id="restoreDash">Restore default</button>
+      </div>
+    </div>
+    <div class="customize-panel card" id="customizePanel" hidden></div>
+
+    <div id="overviewDock">
+    <!-- ============ KPI STRIP ============ -->
+    <div class="kpi-grid dash-widget" id="kpiGrid" data-widget="kpis"></div>
+
+    <!-- ============ 1. QUALITY BENCHMARK ============ -->
+    <section class="viz-section dash-widget" id="quality" data-widget="quality">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">01</span>App Quality Benchmark</h2>
+          <p class="section-desc">Size (MB) vs. user rating, bubble area &prop; reported installs (band lower
+          bound) &mdash; apps with &ge;1,000 reported installs and known size/rating only.</p>
+        </div>
+      </div>
+      <div class="card"><div id="chart1" class="plot tall"></div></div>
+    </section>
+
+    <!-- ============ 2. FEATURE CORRELATION (was fabricated "Global Reach") ============ -->
+    <section class="viz-section dash-widget" id="reach" data-widget="reach">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">02</span>Feature Correlation</h2>
+          <p class="section-desc">Pearson correlation matrix over the genuine numeric columns of the cleaned
+          dataset &mdash; Reviews and Installs are log1p-transformed (heavy right skew). The dataset contains
+          no location column, so the original map was removed. Correlation is association, not causation.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div id="chart2" class="plot tall"></div>
+        <p class="chart-note" id="chart2note"></p>
+      </div>
+    </section>
+
+    <!-- ============ 3. UPDATE SNAPSHOT (was fabricated "Category Trajectory") ============ -->
+    <section class="viz-section dash-widget" id="trajectory" data-widget="trajectory">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">03</span>Apps by Last-Updated Month</h2>
+          <p class="section-desc">Apps grouped by the month of their <em>latest</em> update and category.
+          This is a snapshot distribution of each app&rsquo;s most recent update date &mdash; not a complete
+          update history and not a monthly install history.</p>
+        </div>
+      </div>
+      <div class="card"><div id="chart3" class="plot"></div></div>
+    </section>
+
+    <!-- ============ 4. RATING DISTRIBUTION (was fabricated "Market Expansion") ============ -->
+    <section class="viz-section dash-widget" id="expansion" data-widget="expansion">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">04</span>Rating Distribution</h2>
+          <p class="section-desc">Histogram of app ratings (all apps with a valid 1&ndash;5 rating), bin width
+          0.25. The original &ldquo;cumulative installs&rdquo; growth curve was a fixed multipliers projection
+          with no date data behind it, so it was replaced by this directly observed distribution.</p>
+        </div>
+      </div>
+      <div class="card"><div id="chart4" class="plot"></div></div>
+    </section>
+
+    <!-- ============ 5. CATEGORY ANALYSIS ============ -->
+    <section class="viz-section dash-widget" id="categories" data-widget="catviz">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">05</span>Category Analysis</h2>
+          <p class="section-desc">One point per category: total review volume (x, log scale, zero-safe) vs.
+          average rating (y). Averages are the unweighted mean of the category&rsquo;s app ratings; totals are
+          sums of review counts. Ratings and review counts no longer share one axis.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div id="chart5" class="plot tall"></div>
+        <p class="chart-note" id="chart5note"></p>
+      </div>
+    </section>
+
+    <!-- ============ 6. PRICING MIX (was fabricated "Monetization" revenue) ============ -->
+    <section class="viz-section dash-widget" id="monetization" data-widget="monetization">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">06</span>Pricing Mix</h2>
+          <p class="section-desc">Free vs. paid app counts (and mean listed price where a Price column exists).
+          Listed price is a price tag, <strong>not observed revenue</strong> &mdash; no revenue is estimated
+          anywhere in this dashboard. Legitimate $0.00 prices are preserved, never imputed.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div id="chart6" class="plot"></div>
+        <div id="chart6b" class="plot" style="height:230px; margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <section class="viz-section dash-widget" id="overviewExtras" data-widget="extras">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">W</span>Workspace widgets</h2>
+          <p class="section-desc">Optional cards computed from the loaded catalog and local workspace. Hidden in the default layout until you add them.</p>
+        </div>
+      </div>
+      <div class="insight-grid" id="extraWidgets"></div>
+    </section>
+    </div><!-- /overviewDock -->
+
+    <div class="footer-note">
+      <strong>Data note</strong> &mdash; dataset: <span id="footSource">loading…</span>.
+      Primary source: the MIT-licensed <em>gauthamp10/Google-Playstore-Dataset</em> scrape
+      (June 2021, 24 attributes); the committed default is a deterministic stratified sample
+      and <code>python fetch_dataset.py</code> builds the full 2,312,944-row file
+      (<code>data/raw/playstore_full.csv</code>, auto-detected by <code>clean.py</code>).
+      Cleaning follows the documented rules in <code>clean.py</code> (install bands treated as lower
+      bounds, zero prices preserved, one category typo fixed, exact duplicates removed).
+      ML: scikit-learn pipelines, seed 42, grouped train/test split; models are trained by
+      <code>python train_models.py</code> and served by <code>python app.py</code> (no retraining per request).
+      No revenue, geography, or historical trends are fabricated anywhere on this page.
+    </div>
+    </div><!-- /view-overview -->
+
+    <div id="view-explorer" class="view" data-view="explorer" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Catalog · Live dataset</div>
+          <h1 class="page-title">App Explorer</h1>
+          <p class="page-sub">Search, filter and page through the cleaned Play Store catalog. Click a row for the full profile.</p>
+        </div>
+        <div class="refresh-chip"><span id="explorerCount">—</span> matching apps</div>
+      </div>
+      <div class="card explorer-toolbar">
+        <form id="explorerForm" class="explorer-form" autocomplete="off">
+          <label class="grow">Search by name
+            <input id="exQ" type="search" placeholder="e.g. WhatsApp, Subway, Excel">
+          </label>
+          <label>Category
+            <select id="exCategory"><option value="">All categories</option></select>
+          </label>
+          <label>Min rating
+            <input id="exRmin" type="number" min="1" max="5" step="0.1" placeholder="1.0">
+          </label>
+          <label>Max rating
+            <input id="exRmax" type="number" min="1" max="5" step="0.1" placeholder="5.0">
+          </label>
+          <label>Installs from
+            <select id="exImin">
+              <option value="">Any</option>
+              <option value="0">0</option>
+              <option value="1000">1K+</option>
+              <option value="10000">10K+</option>
+              <option value="100000">100K+</option>
+              <option value="1000000">1M+</option>
+              <option value="10000000">10M+</option>
+              <option value="100000000">100M+</option>
+            </select>
+          </label>
+          <label>Installs to
+            <select id="exImax">
+              <option value="">Any</option>
+              <option value="9999">Under 10K</option>
+              <option value="999999">Under 1M</option>
+              <option value="99999999">Under 100M</option>
+            </select>
+          </label>
+          <label>Type
+            <select id="exType">
+              <option value="">All</option>
+              <option value="Free">Free</option>
+              <option value="Paid">Paid</option>
+            </select>
+          </label>
+          <label>Sort
+            <select id="exSort">
+              <option value="installs">Installs</option>
+              <option value="rating">Rating</option>
+              <option value="reviews">Reviews</option>
+              <option value="size_mb">Size</option>
+              <option value="name">Name</option>
+            </select>
+          </label>
+          <label>Order
+            <select id="exOrder">
+              <option value="desc">High → low</option>
+              <option value="asc">Low → high</option>
+            </select>
+          </label>
+          <div class="explorer-actions">
+            <button type="submit">Apply</button>
+            <button type="button" class="btn-ghost" id="exClear">Clear filters</button>
+          </div>
+        </form>
+      </div>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table class="app-table" id="explorerTable">
+            <thead>
+              <tr>
+                <th>Application</th>
+                <th>Category</th>
+                <th class="num">Rating</th>
+                <th class="num">Reviews</th>
+                <th class="num">Installs</th>
+                <th class="num">Size</th>
+                <th class="num">Price</th>
+              </tr>
+            </thead>
+            <tbody id="explorerBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="explorerPager"></div>
+      </div>
+    </div>
+
+    <div id="view-detail" class="view" data-view="detail" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Application profile</div>
+          <h1 class="page-title" id="detailTitle">App details</h1>
+          <p class="page-sub" id="detailSub">Loaded from the cleaned catalog — missing fields are labelled, never invented.</p>
+        </div>
+        <div class="detail-actions" id="detailActions"></div>
+      </div>
+      <div id="detailRoot"></div>
+    </div>
+
+    <div id="view-compare" class="view" data-view="compare" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Side-by-side</div>
+          <h1 class="page-title">App Comparison</h1>
+          <p class="page-sub">Select 2 to 5 apps. Insights name a leader per metric — there is no overall winner.</p>
+        </div>
+        <div class="refresh-chip"><span id="compareCount">0</span> / 5 selected</div>
+      </div>
+      <div class="card">
+        <label class="picker-label">Add an application
+          <input id="compareSearch" type="search" placeholder="Type at least 2 characters…" autocomplete="off">
+        </label>
+        <div id="compareSuggest" class="suggest-list" hidden></div>
+        <div id="compareChips" class="chip-row"></div>
+      </div>
+      <div id="compareRoot"></div>
+    </div>
+
+    <div id="view-categories" class="view" data-view="categories" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Taxonomy</div>
+          <h1 class="page-title">Category Analysis</h1>
+          <p class="page-sub">Live aggregates from the cleaned catalog. Click a category for leaders and a comparison with the rest of the dataset. Install totals are sums of reported band floors.</p>
+        </div>
+        <label class="picker-label">Inspect a category
+          <select id="catSelect"><option value="">All categories</option></select>
+        </label>
+      </div>
+      <div class="kpi-grid" id="catOverviewKpis"></div>
+      <div class="grid-2">
+        <div class="card"><div id="chartCatBar" class="plot tall"></div></div>
+        <div class="card"><div id="chartCatRating" class="plot tall"></div></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><div id="chartCatInstalls" class="plot"></div></div>
+        <div class="card"><div id="chartCatPaid" class="plot"></div></div>
+      </div>
+      <div class="card table-card">
+        <h3 class="perf-h">Category ranking</h3>
+        <p class="tiny">Sort is by listing count. Rank by mean rating requires ≥30 rated apps.</p>
+        <div class="table-wrap">
+          <table class="app-table" id="categoryTable">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Category</th>
+                <th class="num">Apps</th>
+                <th class="num">Avg rating</th>
+                <th class="num">Σ reported installs</th>
+                <th class="num">Σ reviews</th>
+                <th class="num">Free / paid</th>
+              </tr>
+            </thead>
+            <tbody id="categoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="catDetailRoot"></div>
+    </div>
+
+    <div id="view-market" class="view" data-view="market" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Store mix · snapshot</div>
+          <h1 class="page-title">Market Analysis</h1>
+          <p class="page-sub">Play Store market intelligence for this catalog slice. Filters subset the same cleaned rows. No historical trends are inferred.</p>
+        </div>
+      </div>
+      <div class="card explorer-toolbar">
+        <form id="marketForm" class="explorer-form">
+          <label>Category
+            <select id="mktCategory"><option value="">All categories</option></select>
+          </label>
+          <label>Type
+            <select id="mktType">
+              <option value="">All</option>
+              <option value="Free">Free</option>
+              <option value="Paid">Paid</option>
+            </select>
+          </label>
+          <label>Min rating
+            <input id="mktRmin" type="number" min="1" max="5" step="0.1" placeholder="any">
+          </label>
+          <div class="explorer-actions">
+            <button type="submit">Apply filters</button>
+            <button type="button" class="btn-ghost" id="mktClear">Reset</button>
+          </div>
+        </form>
+      </div>
+      <p class="chart-note" id="marketNote"></p>
+      <h3 class="perf-h">A. Market overview</h3>
+      <div class="kpi-grid" id="marketKpis"></div>
+      <div class="grid-2">
+        <div class="card"><div id="chartMarketCats" class="plot"></div></div>
+        <div class="card"><div id="chartMarketType" class="plot"></div></div>
+      </div>
+      <div class="card"><div id="chartMarketTier" class="plot"></div></div>
+      <h3 class="perf-h">B. Pricing analysis</h3>
+      <div class="kpi-grid" id="marketPriceKpis"></div>
+      <div class="grid-2">
+        <div class="card"><div id="chartMarketPrice" class="plot"></div></div>
+        <div class="card"><div id="chartMarketPriceRating" class="plot"></div></div>
+      </div>
+      <h3 class="perf-h">C. Competition analysis</h3>
+      <div class="grid-2">
+        <div class="card"><div id="chartMarketCrowd" class="plot"></div></div>
+        <div class="card"><div id="chartMarketHiRate" class="plot"></div></div>
+      </div>
+      <div class="card table-card">
+        <h4 class="perf-h5">High reported installs, low ratings</h4>
+        <p class="tiny" id="marketGapRule"></p>
+        <div class="table-wrap"><table class="app-table"><tbody id="marketGapBody"></tbody></table></div>
+      </div>
+      <h3 class="perf-h">D. Rating analysis</h3>
+      <div class="grid-2">
+        <div class="card"><div id="chartMarketRatingHist" class="plot"></div></div>
+        <div class="card"><div id="chartMarketRatingCat" class="plot tall"></div></div>
+      </div>
+      <div class="card"><div id="chartMarketRatingRev" class="plot"></div></div>
+      <h3 class="perf-h">E. App size analysis</h3>
+      <div class="grid-2">
+        <div class="card"><div id="chartMarketSize" class="plot"></div></div>
+        <div class="card"><div id="chartMarketSizeRating" class="plot"></div></div>
+      </div>
+      <div class="card"><div id="chartMarketSizeCat" class="plot tall"></div></div>
+    </div>
+
+    <div id="view-insights" class="view" data-view="insights" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Intelligence · rule-based engine</div>
+          <h1 class="page-title">AI Insights</h1>
+          <p class="page-sub">Pandas-computed findings from this catalog. No language model is called. Generate runs the analysis on the server.</p>
+        </div>
+        <div class="detail-actions">
+          <button type="button" class="btn-primary" id="btnGenerateInsights">Generate Insights</button>
+          <div class="refresh-chip" id="insightsStamp">Not generated yet</div>
+        </div>
+      </div>
+      <div id="insightsStatus"></div>
+      <div id="insightsRoot"></div>
+    </div>
+
+    <div id="view-rating-pred" class="view" data-view="rating-pred" hidden>
+    <div id="mlNotice"></div>
+
+    <section class="viz-section" id="rating-pred">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">07</span>Rating Predictor</h2>
+          <p class="section-desc">M1 regression: app profile (category, size, price, review volume) &rarr;
+          expected average rating. Inference uses the <em>saved</em> scikit-learn preprocessing + model
+          pipeline &mdash; nothing is retrained per request. It runs on the FastAPI backend when
+          <code>app.py</code> is serving, and otherwise in this page via
+          <code>ml_inference.js</code> (the same pipeline exported to
+          <code>ml/artifacts/browser/models.js</code>); the result always says which one answered.
+          Features available at prediction time are exactly the form fields below.
+          Installs are <strong>not</strong> an M1 input (excluded by design). Free/Paid is the
+          <code>price_is_positive</code> flag derived from listed price.</p>
+        </div>
+      </div>
+      <div class="card grid-2">
+        <form id="ratingForm" class="ml-form">
+          <label>Category
+            <select id="rfCategory"></select>
+            <input id="rfCategoryCustom" class="hidden" type="text" placeholder="type a category…">
+          </label>
+          <label>App size (MB) <span class="field-hint">empty → training median</span>
+            <input id="rfSize" type="number" min="0" step="0.1" placeholder="e.g. 86">
+          </label>
+          <label>Free / paid <span class="field-hint">sets listed price to $0 when Free</span>
+            <select id="rfPaid">
+              <option value="Free">Free</option>
+              <option value="Paid">Paid</option>
+            </select>
+          </label>
+          <label>Price ($) <span class="field-hint">empty → $0 (free)</span>
+            <input id="rfPrice" type="number" min="0" step="0.01" placeholder="e.g. 1.99">
+          </label>
+          <label>Reviews <span class="field-hint">empty → 0</span>
+            <input id="rfReviews" type="number" min="0" step="1" placeholder="e.g. 1200">
+          </label>
+          <div class="explorer-actions">
+            <button type="submit" id="rfSubmit">Predict rating</button>
+            <button type="button" class="btn-ghost" id="rfExample">Example</button>
+            <button type="button" class="btn-ghost" id="rfReset">Reset</button>
+          </div>
+          <div id="ratingResult" class="ml-result"></div>
+        </form>
+        <div>
+          <div id="ratingModelCard" class="ml-side"></div>
+          <div id="chartRatingPred" class="plot" style="height:220px;margin-top:14px;"></div>
+        </div>
+      </div>
+    </section>
+    </div><!-- /view-rating-pred -->
+
+    <div id="view-tier-pred" class="view" data-view="tier-pred" hidden>
+    <!-- ============ 8. INSTALL-TIER CLASSIFIER (M2, without Reviews) ============ -->
+    <section class="viz-section" id="tier-pred">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">08</span>Install-Tier Classifier</h2>
+          <p class="section-desc">M2 four-class classifier (primary version <strong>excludes Reviews</strong>,
+          a strong proxy for installs). Inputs available at prediction time: category, size, price.
+          Probabilities are model estimates, not guarantees. Like section 07, this works with or
+          without the Python backend.</p>
+        </div>
+      </div>
+      <div class="card grid-2">
+        <div>
+          <form id="tierForm" class="ml-form">
+            <label>Category
+              <select id="tfCategory"></select>
+              <input id="tfCategoryCustom" class="hidden" type="text" placeholder="type a category…">
+            </label>
+            <label>App size (MB) <span class="field-hint">empty → training median</span>
+              <input id="tfSize" type="number" min="0" step="0.1" placeholder="e.g. 86">
+            </label>
+            <label>Price ($) <span class="field-hint">empty → $0 (free)</span>
+              <input id="tfPrice" type="number" min="0" step="0.01" placeholder="e.g. 1.99">
+            </label>
+            <label>Free / paid <span class="field-hint">sets listed price to $0 when Free</span>
+              <select id="tfPaid">
+                <option value="Free">Free</option>
+                <option value="Paid">Paid</option>
+              </select>
+            </label>
+            <div class="explorer-actions">
+              <button type="submit" id="tfSubmit">Predict install tier</button>
+              <button type="button" class="btn-ghost" id="tfExample">Example</button>
+              <button type="button" class="btn-ghost" id="tfReset">Reset</button>
+            </div>
+            <div id="tierResult" class="ml-result"></div>
+          </form>
+        </div>
+        <div id="confusionCard" class="ml-side">
+          <h4>Held-out test confusion matrix (without Reviews)</h4>
+          <div id="chart_confusion" style="height:330px;"></div>
+          <p class="chart-note" id="confusionNote"></p>
+        </div>
+      </div>
+    </section>
+    </div><!-- /view-tier-pred -->
+
+    <div id="view-model-perf" class="view" data-view="model-perf" hidden>
+    <section class="viz-section" id="model-perf">
+      <div class="section-head">
+        <div>
+          <h2><span class="stage">09</span>Model Performance</h2>
+          <p class="section-desc">Actual evaluation metrics from the reproducible training run
+          (fixed seed, grouped split, validation-based model selection, test set used once).
+          No tuned-to-test numbers, no placeholders.</p>
+        </div>
+      </div>
+
+      <div class="card" id="perfContent">
+        <h4 class="perf-h">M1 — Rating Regression (candidates)</h4>
+        <div class="table-wrap" id="perfM1"></div>
+
+        <h4 class="perf-h">M2 — Install-Tier Classification</h4>
+        <div class="grid-2">
+          <div>
+            <h5 class="perf-h5">Version A — with Reviews</h5>
+            <div class="table-wrap" id="perfM2a"></div>
+          </div>
+          <div>
+            <h5 class="perf-h5">Version B — without Reviews (primary)</h5>
+            <div class="table-wrap" id="perfM2b"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <h5 class="perf-h5">Per-class metrics — final M2 (B), held-out test</h5>
+            <div class="table-wrap" id="perfPerClass"></div>
+            <h5 class="perf-h5">With-Reviews vs without-Reviews (test)</h5>
+            <div id="perfCompare"></div>
+          </div>
+          <div>
+            <h5 class="perf-h5">Feature importance — M2 (B)</h5>
+            <div id="chart_importance" style="height:380px;"></div>
+          </div>
+        </div>
+
+        <h4 class="perf-h">Model comparison charts</h4>
+        <div class="grid-2">
+          <div id="chartM1Compare" class="plot" style="height:320px;"></div>
+          <div id="chartM2Compare" class="plot" style="height:320px;"></div>
+        </div>
+
+        <h4 class="perf-h">Model Explainability</h4>
+        <p class="tiny">Global view of the <em>deployed</em> pipelines (impurity importance) plus optional permutation of raw inputs. Local (per-prediction) ablation lives on the predictor pages. Importance is not causation. SHAP is not bundled.</p>
+        <div class="explorer-actions" style="margin-bottom:12px;">
+          <button type="button" class="btn-ghost" id="btnPermImportance">Compute permutation importance</button>
+        </div>
+        <div id="explainStatus"></div>
+        <div class="grid-2">
+          <div class="card"><div id="chartExplainM1" class="plot" style="height:360px;"></div></div>
+          <div class="card"><div id="chartExplainM2" class="plot" style="height:360px;"></div></div>
+        </div>
+        <div id="explainCopy"></div>
+
+        <h4 class="perf-h">Dataset, split &amp; limitations</h4>
+        <div id="perfSummary"></div>
+      </div>
+    </section>
+    </div><!-- /view-model-perf -->
+
+    <div id="view-anomalies" class="view" data-view="anomalies" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Predictive intelligence</div>
+          <h1 class="page-title">Anomaly Detection</h1>
+          <p class="page-sub">Isolation Forest plus statistical rules on the cleaned catalog. A flag is unusualness, not fraud.</p>
+        </div>
+        <div class="refresh-chip"><span id="anomCount">—</span> flagged</div>
+      </div>
+      <div class="card explorer-toolbar">
+        <form id="anomForm" class="explorer-form">
+          <label>Anomaly type
+            <select id="anomType">
+              <option value="">All flags</option>
+              <option value="isolation_forest">Isolation Forest</option>
+              <option value="high_installs_low_rating">High installs, low rating</option>
+              <option value="high_reviews_low_rating">High reviews, low rating</option>
+              <option value="extreme_size">Extreme size</option>
+              <option value="unusual_price">Unusual price</option>
+              <option value="rating_iqr">Rating IQR</option>
+            </select>
+          </label>
+          <div class="explorer-actions">
+            <button type="submit">Filter</button>
+          </div>
+        </form>
+      </div>
+      <div class="kpi-grid" id="anomKpis"></div>
+      <p class="chart-note" id="anomNote"></p>
+      <div class="card table-card">
+        <div class="table-wrap">
+          <table class="app-table">
+            <thead>
+              <tr>
+                <th>Application</th><th>Category</th>
+                <th class="num">Rating</th><th class="num">Installs</th>
+                <th class="num">Score</th><th>Reasons</th>
+              </tr>
+            </thead>
+            <tbody id="anomBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="anomPager"></div>
+      </div>
+    </div>
+
+    <div id="view-history" class="view" data-view="history" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Workspace</div>
+          <h1 class="page-title">Prediction History</h1>
+          <p class="page-sub">Signed-in accounts store history on the server. Guests keep a browser-only copy. No passwords are stored in localStorage.</p>
+        </div>
+        <button type="button" class="btn-ghost" id="histClear">Clear history</button>
+      </div>
+      <div id="histRoot"></div>
+    </div>
+
+    <div id="view-watchlist" class="view" data-view="watchlist" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Workspace</div>
+          <h1 class="page-title">My Watchlist</h1>
+          <p class="page-sub">Signed-in accounts sync watchlists to the workspace database. Guests keep a browser-only list.</p>
+        </div>
+        <div class="refresh-chip"><span id="watchCount">0</span> saved</div>
+      </div>
+      <div class="card table-card" id="watchRoot"></div>
+    </div>
+
+    <div id="view-reports" class="view" data-view="reports" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Workspace</div>
+          <h1 class="page-title">Report builder</h1>
+          <p class="page-sub">Build PDF, Excel, or CSV from the active catalog. Values are measured from the dataset — not generated copy.</p>
+        </div>
+      </div>
+      <div id="reportsRoot"></div>
+    </div>
+
+    <div id="view-data" class="view" data-view="data" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Workspace</div>
+          <h1 class="page-title">Data Management</h1>
+          <p class="page-sub">Upload a Google Play CSV for analysis. The original APEX catalog stays the default until you explicitly select an upload. Sign in required to store files.</p>
+        </div>
+      </div>
+      <div id="dataRoot"></div>
+    </div>
+
+    <div id="view-settings" class="view" data-view="settings" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">Workspace</div>
+          <h1 class="page-title">Settings</h1>
+          <p class="page-sub">Profile, theme, dataset, export and notification preferences. Dark theme is the default.</p>
+        </div>
+      </div>
+      <div id="settingsRoot"></div>
+    </div>
+
+    <div id="view-about" class="view" data-view="about" hidden>
+      <div class="topbar">
+        <div>
+          <div class="eyebrow">APEX</div>
+          <h1 class="page-title">About APEX</h1>
+          <p class="page-sub">Play Store Intelligence — a snapshot analytics workspace over a cleaned Google Play catalog, with two scikit-learn models and a personal account layer.</p>
+        </div>
+      </div>
+      <div class="card">
+        <h3 class="perf-h">Overview</h3>
+        <p>APEX explores a cleaned Play Store listing snapshot: ratings, review counts, reported install-band floors, size, list price, and category. It does not scrape the live Play Store and does not invent time series.</p>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3 class="perf-h">Capabilities</h3>
+        <ul class="about-list">
+          <li>Catalog explorer, comparison, category and market tables from the active dataset.</li>
+          <li>Rule-based AI Insights (Pandas heuristics, not a generative model).</li>
+          <li>M1 rating regression (Gradient Boosting) and M2 install-tier classification (Decision Tree, no reviews).</li>
+          <li>Isolation Forest plus statistical anomaly flags — unusual, not fraudulent.</li>
+          <li>Reports (PDF/Excel/CSV), watchlist, prediction history, alerts on the current snapshot.</li>
+          <li>Optional personal CSV upload. The APEX default catalog is never overwritten automatically.</li>
+        </ul>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3 class="perf-h">Technology</h3>
+        <p>HTML, CSS, JavaScript, Plotly.js · FastAPI, Pandas, NumPy, scikit-learn, SQLite · reportlab and openpyxl for exports.</p>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3 class="perf-h">Data limitations</h3>
+        <ul class="about-list">
+          <li>Install figures are Play-reported band <strong>lower bounds</strong>, not exact downloads.</li>
+          <li>List price is a price tag, not observed revenue.</li>
+          <li>The committed catalog is a 40,000-row stratified sample of a June 2021 scrape (~2.31M apps).</li>
+          <li>About 17,582 sample rows have no usable 1–5 rating; M1 trains only on rated apps.</li>
+          <li>Alerts evaluate the loaded snapshot. They are not live monitoring.</li>
+          <li>M1/M2 stay fitted on the APEX training split even if you analyze an upload.</li>
+        </ul>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<div class="auth-screen" id="authModal">
+  <div class="auth-card" role="dialog" aria-labelledby="authTitle" aria-modal="true">
+    <div class="auth-brand">
+      <div class="brand-mark">A</div>
+      <div>
+        <div class="brand-name">APEX</div>
+        <div class="brand-sub">Play Store Intelligence</div>
+      </div>
+    </div>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="auth-tab is-on" id="tabLogin" data-mode="login">Log in</button>
+      <button type="button" class="auth-tab" id="tabRegister" data-mode="register">Register</button>
+    </div>
+    <h3 id="authTitle">Welcome back</h3>
+    <p class="tiny" id="authSub">Sessions use an HttpOnly cookie. Passwords are PBKDF2-hashed on the server and are never stored in the browser.</p>
+    <form id="authForm" class="stack-form" autocomplete="on">
+      <label id="authNameRow" class="is-hidden" hidden>Full name<input name="name" id="authName" minlength="2" maxlength="80" autocomplete="name" disabled></label>
+      <label>Email<input name="email" id="authEmail" type="email" required maxlength="120" autocomplete="email"></label>
+      <label>Password<input name="password" id="authPassword" type="password" required minlength="8" maxlength="128" autocomplete="current-password"></label>
+      <label id="authConfirmRow" class="is-hidden" hidden>Confirm password<input name="confirm_password" id="authConfirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" disabled></label>
+      <button type="submit" class="btn-primary" id="authSubmit">Log in</button>
+    </form>
+    <p class="form-error" id="authErr" hidden></p>
+  </div>
+</div>
+<div class="toast-host" id="toastHost"></div>
+
+<script src="./config.js"></script>
+<script src="./data.js"></script>
+<script src="./charts.js"></script>
+<script src="./ml_inference.js"></script>
+<script src="./ml_dashboard.js"></script>
+<script src="./app.js"></script>
+<script src="./workspace.js"></script>
+</body>
+</html>

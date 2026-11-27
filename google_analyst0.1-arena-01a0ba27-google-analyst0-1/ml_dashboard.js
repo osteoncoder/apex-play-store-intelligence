@@ -1,0 +1,912 @@
+/* ================================================================
+   ml_dashboard.js — ML sections 07-09 + app bootstrap
+
+   Sections 07/08 perform REAL inference. Two engines, tried in order:
+
+     1. the FastAPI backend (app.py), which loads the saved
+        scikit-learn pipelines once at startup — no retraining per
+        request;
+     2. the same fitted pipelines, exported to
+        ml/artifacts/browser/models.js and evaluated in this page by
+        ml_inference.js (impute -> scale -> one-hot -> walk the trees).
+
+   Engine 2 is why the forms keep working on GitHub Pages, under VS
+   Code Live Server, and on a page opened straight from disk, where
+   there is no /api behind it. It is NOT a stand-in model: it walks
+   the exported numbers of the trained pipeline, and
+   tests/browser_inference.test.js proves it matches scikit-learn to
+   ~1e-11 on 180 cases. If neither engine is available the section
+   shows a clear "unavailable" state — never random or demo values.
+   ================================================================ */
+
+let METRICS = null;
+let METRICS_FROM_API = false;   // true = live backend; false = static snapshot / unknown
+
+/* Which engine is answering: 'api' | 'browser' | 'none' | 'unknown'. */
+let INFERENCE = { mode: 'unknown', models: null, error: null };
+const BROWSER_MODELS_URL = 'ml/artifacts/browser/models.js';
+
+/* Endpoints the read-only metrics may come from, in order of preference:
+   1. the FastAPI route (live backend, also proves inference is available)
+   2. the same file over the static mount — app.py serves the repo root, and a
+      plain static host (e.g. a file viewer) serves it too, so sections 08/09
+      can still show the REAL measured metrics with no backend running.
+   Predictions always require the live API; this is read-only data only. */
+const METRICS_ENDPOINTS = ['api/metrics', '/api/metrics', 'ml/artifacts/metrics.json'];
+
+function apiRoot(){
+  return (typeof window !== 'undefined' && window.APEX_API_BASE)
+    ? String(window.APEX_API_BASE).replace(/\/$/, '') : '';
+}
+async function fetchJSON(url, opts){
+  const abs = (url.startsWith('http') || !apiRoot()) ? url
+    : (url.startsWith('/') ? apiRoot() + url : apiRoot() + '/' + url);
+  const res = await fetch(abs, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  if(!res.ok){
+    let msg = 'HTTP ' + res.status;
+    try{
+      const j = await res.json();
+      if(j && j.detail){
+        if(typeof j.detail === 'string'){
+          msg = j.detail;
+        }else if(Array.isArray(j.detail)){
+          // FastAPI validation errors: render "field: reason" instead of raw JSON
+          msg = j.detail.map(d=>{
+            const field = (d.loc || []).filter(x=>x !== 'body').join('.') || 'input';
+            return `${field}: ${d.msg || 'invalid value'}`;
+          }).join(' · ');
+        }else{
+          msg = JSON.stringify(j.detail);
+        }
+      }
+    }catch(e){ /* keep default */ }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+/* Fetch the first endpoint that answers. Returns {data, url}. */
+async function fetchFirst(urls){
+  let lastErr = null;
+  for(const u of urls){
+    try{
+      return { data: await fetchJSON(u), url: u };
+    }catch(err){
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('no endpoint reachable');
+}
+
+/* Backend startup is not always instant (and a page can be opened mid-restart),
+   so a failed metrics fetch is retried once before the UI gives up. */
+async function loadMetrics(){
+  let lastErr = null;
+  for(let attempt = 0; attempt < 2; attempt++){
+    try{
+      const hit = await fetchFirst(METRICS_ENDPOINTS);
+      return { ...hit, viaApi: hit.url.startsWith('api/') || hit.url.startsWith('/api/') };
+    }catch(err){
+      lastErr = err;
+      if(attempt === 0) await new Promise(r=>setTimeout(r, 1200));
+    }
+  }
+  throw lastErr || new Error('metrics unreachable');
+}
+
+/* True when the failure means "that engine is not there", as opposed to
+   "your input was rejected" — only the former may fall through to the
+   other engine. A 422 is a validation error and must reach the user. */
+function isAvailabilityError(err){
+  const m = String((err && err.message) || err || '');
+  if(/Failed to fetch|NetworkError|Load failed|network|TypeError/i.test(m)) return true;
+  const code = (m.match(/HTTP\s+(\d{3})/) || [])[1];
+  return code ? ['404', '405', '500', '502', '503', '504'].indexOf(code) !== -1 : false;
+}
+
+/* ---------------- engine 2: the browser bundle ---------------- */
+
+function loadBrowserModels(){
+  if(INFERENCE.models) return Promise.resolve(INFERENCE.models);
+  return new Promise((resolve, reject)=>{
+    const s = document.createElement('script');
+    s.src = BROWSER_MODELS_URL;
+    s.onload = ()=>{
+      const m = (window.APEX_BROWSER_MODELS || {}).models || null;
+      if(!m || !m.m1_rating){ reject(new Error(BROWSER_MODELS_URL + ' loaded but empty')); return; }
+      INFERENCE.models = m;
+      resolve(m);
+    };
+    s.onerror = ()=>reject(new Error('could not load ' + BROWSER_MODELS_URL));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureBrowserModels(){
+  if(INFERENCE.models) return INFERENCE.models;
+  if(typeof ApexInference === 'undefined'){
+    throw new Error('ml_inference.js is not loaded');
+  }
+  return loadBrowserModels();
+}
+
+/* Decide once, at bootstrap, so the UI can say which engine is live. */
+async function detectInference(){
+  if(!isFilePage()){
+    try{
+      const h = await fetchJSON('api/health');
+      if(h && h.models_loaded){
+        INFERENCE.mode = 'api';
+        return INFERENCE.mode;
+      }
+    }catch(err){ /* not served by app.py — try the browser bundle */ }
+  }
+  try{
+    await ensureBrowserModels();
+    INFERENCE.mode = 'browser';
+  }catch(err){
+    INFERENCE.mode = 'none';
+    INFERENCE.error = err;
+  }
+  return INFERENCE.mode;
+}
+
+/* Mirrors app.py's response shape field-for-field, so the renderers below
+   cannot tell (or care) which engine answered. */
+function localRating(model, inputs){
+  const category = String(inputs.category || '');
+  const price = inputs.price === null ? 0 : inputs.price;
+  const row = {
+    category: category,
+    size_mb: inputs.size_mb === null ? null : inputs.size_mb,
+    price: price,
+    price_is_positive: price > 0 ? 1 : 0,
+    reviews_log: Math.log1p(inputs.reviews || 0),
+  };
+  const raw = ApexInference.predictRegression(model, row);
+  // Play ratings live on [1, 5]; say so when extrapolation was clipped.
+  const pred = Math.min(5, Math.max(1, raw));
+
+  const assumptions = [];
+  if(inputs.size_mb === null) assumptions.push('size omitted → imputed to the training-set median');
+  if(inputs.price === null) assumptions.push('price omitted → treated as free ($0)');
+  if(inputs.reviews === null) assumptions.push('reviews omitted → treated as 0');
+  assumptions.push('listed price is a price tag, not observed revenue');
+
+  const categoryUsed = ApexInference.normalizeCategory(category) || category.trim();
+  const cats = model.prep.cat.categories;
+  if(cats.indexOf(categoryUsed) === -1){
+    assumptions.push(`category ${categoryUsed} was not seen in training → encoded as an unknown `
+      + `category (the model knows ${cats.length} categories)`);
+  }
+  if(pred !== raw){
+    assumptions.push(`raw prediction ${raw.toFixed(3)} clipped to the rating domain [1, 5]`);
+  }
+
+  return {
+    predicted_rating: Math.round(pred * 1000) / 1000,
+    category_used: categoryUsed,
+    category_changed: category.trim() !== categoryUsed,
+    model: model.model,
+    test_metrics: model.test_metrics || {},
+    n_test: model.n_test,
+    assumptions,
+    warning: 'Model estimate on a cross-sectional snapshot — not a pre-launch or future rating guarantee.',
+    engine: 'browser',
+  };
+}
+
+function localTier(model, inputs){
+  const category = String(inputs.category || '');
+  const price = inputs.price === null ? 0 : inputs.price;
+  const row = {
+    category: category,
+    size_mb: inputs.size_mb === null ? null : inputs.size_mb,
+    price: price,
+    price_is_positive: price > 0 ? 1 : 0,
+  };
+  const out = ApexInference.tier(model, row);
+  const probabilities = {};
+  Object.keys(out.probabilities).forEach(k=>{
+    probabilities[k] = Math.round(out.probabilities[k] * 10000) / 10000;
+  });
+
+  const assumptions = [];
+  if(inputs.size_mb === null) assumptions.push('size omitted → imputed to the training-set median');
+  if(inputs.price === null) assumptions.push('price omitted → treated as free ($0)');
+  assumptions.push('listed price is a price tag, not observed revenue');
+
+  const categoryUsed = ApexInference.normalizeCategory(category) || category.trim();
+  const cats = model.prep.cat.categories;
+  if(cats.indexOf(categoryUsed) === -1){
+    assumptions.push(`category ${categoryUsed} was not seen in training → encoded as an unknown `
+      + `category (the model knows ${cats.length} categories)`);
+  }
+
+  return {
+    predicted_tier: out.predicted_tier,
+    probabilities,
+    tier_order: model.labels || Object.keys(probabilities),
+    category_used: categoryUsed,
+    category_changed: category.trim() !== categoryUsed,
+    model: model.model,
+    test_metrics: model.test_metrics || {},
+    assumptions,
+    warning: 'Probabilities are model estimates, not guarantees. '
+      + 'This model deliberately excludes Reviews (target proxy).',
+    engine: 'browser',
+  };
+}
+
+/* Live API first; fall back to the browser engine only when the API is simply
+   not there. An API that ANSWERED with a rejection (422 validation, 503 with
+   missing artifacts) must be heard — substituting a local answer would hide a
+   real error behind a plausible number. */
+async function runInference(kind, inputs){
+  let apiErr = null;
+  if(INFERENCE.mode !== 'browser' && !isFilePage()){
+    try{
+      const out = await fetchJSON('api/predict/' + kind, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(inputs),
+      });
+      INFERENCE.mode = 'api';
+      out.engine = 'api';
+      return out;
+    }catch(err){ apiErr = err; }
+  }
+
+  let local;
+  try{
+    const models = await ensureBrowserModels();
+    INFERENCE.mode = 'browser';
+    local = kind === 'rating'
+      ? localRating(models.m1_rating, inputs)
+      : localTier(models.m2_tier_without_reviews, inputs);
+  }catch(err){
+    throw apiErr || err;                 // neither engine could answer
+  }
+  if(apiErr && !isAvailabilityError(apiErr)) throw apiErr;
+  return local;
+}
+
+function predictRating(inputs){ return runInference('rating', inputs); }
+function predictTier(inputs){ return runInference('tier', inputs); }
+
+/* One line saying WHO computed the number — never leave the user guessing. */
+function engineNote(out){
+  if(!out) return '';
+  if(out.engine === 'browser'){
+    return '<p class="tiny">Computed <strong>in your browser</strong> by '
+      + '<code>ml_inference.js</code> from the exported pipeline '
+      + '(<code>ml/artifacts/browser/models.js</code>) — the same fitted scikit-learn model '
+      + 'the API serves. No backend, no retraining.</p>';
+  }
+  if(out.engine === 'api'){
+    return '<p class="tiny">Computed by the FastAPI backend '
+      + '(<code>python app.py</code>) using the saved <code>ml/artifacts</code> pipelines.</p>';
+  }
+  return '';
+}
+
+/* Actionable hint for a failed inference call. */
+function backendHint(err){
+  const m = String((err && err.message) || err || '');
+  if(/Failed to fetch|NetworkError|Load failed|network/i.test(m)){
+    return '<p class="tiny">The model service could not be reached from this page. '
+      + 'Start the FastAPI backend with <code>python app.py</code> and open the served page '
+      + '(<code>http://localhost:8000</code>, or the live preview of port 8000). '
+      + 'Everything else on this page (charts, metrics tables) works without it.</p>';
+  }
+  if(/HTTP 503/.test(m)){
+    return '<p class="tiny">The backend is running but its model artifacts are missing. '
+      + 'Run <code>python clean.py &amp;&amp; python train_models.py</code>, then retry.</p>';
+  }
+  return '';
+}
+
+function wireRetry(el, handler){
+  const btn = el.querySelector ? el.querySelector('.retry-btn') : null;
+  if(btn && btn.addEventListener) btn.addEventListener('click', handler);
+}
+
+function unavailable(el, note, err){
+  const detail = err ? ` <span class="tiny">(${String(err.message || err)})</span>` : '';
+  el.innerHTML = `
+    <div class="unavailable">
+      <h3>No inference engine available</h3>
+      <p>Predictions run the saved scikit-learn pipelines (no retraining per
+      request) through one of two engines:</p>
+      <pre>pip install -r requirements.txt
+python clean.py &amp;&amp; python train_models.py
+python app.py</pre>
+      <p>Either start the backend above and open the page it serves, or (for a
+      static host / <code>file://</code> page) let <code>train_models.py</code> export
+      <code>ml/artifacts/browser/models.js</code> so the pipeline is evaluated in the
+      browser instead.</p>
+      <p>Until then no predictions are shown — this project deliberately never
+      returns random or demo values when models are absent.</p>
+      ${note ? `<p class="tiny">${note}${detail}</p>` : ''}
+      <p><button type="button" class="retry-btn">Retry</button></p>
+    </div>`;
+  wireRetry(el, ()=>renderML());
+}
+
+/* Banner explaining WHERE the numbers came from. Nothing here is a fallback
+   value: the metrics are the measured training results either way, and the
+   prediction engine is stated explicitly. */
+function showMlNotice(){
+  const el = document.getElementById('mlNotice');
+  if(!el) return;
+  const bits = [];
+  if(METRICS && !METRICS_FROM_API){
+    bits.push('Sections 08–09 below are reading the measured metrics snapshot '
+      + '<code>ml/artifacts/metrics.json</code> directly (the live API did not answer). '
+      + 'The numbers are the real results of the reproducible training run.');
+  }
+  if(INFERENCE.mode === 'browser'){
+    bits.push('Predictions run <strong>in your browser</strong>: <code>ml_inference.js</code> evaluates '
+      + 'the fitted scikit-learn pipelines exported to <code>ml/artifacts/browser/models.js</code> — '
+      + 'same model, same numbers, no backend needed.');
+  }else if(INFERENCE.mode === 'api'){
+    bits.push('Predictions are served by the FastAPI backend (<code>python app.py</code>).');
+  }
+  el.innerHTML = bits.length ? `<p class="warn-note">${bits.join(' ')}</p>` : '';
+}
+
+/* Honest, dataset-driven caveat: never claim "11-row" when the model was
+   trained on the 40k stratified sample (or any other subset). */
+function sampleNote(){
+  const d = (METRICS && METRICS.dataset) || null;
+  if(!d || !d.is_sample) return '';
+  const rows = d.rows_cleaned ? Number(d.rows_cleaned).toLocaleString() : 'sample';
+  const full = d.full_dataset_rows ? ` of the ${Number(d.full_dataset_rows).toLocaleString()}-row dataset` : '';
+  const mechanical = !d.full_dataset_rows && Number(d.rows_cleaned) < 100;
+  return `<p class="warn-note">⚠ Trained on a ${rows}-row <strong>sample</strong>${full} — `
+    + (mechanical
+        ? 'these numbers verify the pipeline mechanically only.'
+        : 'results are representative but not full-scale; rare install tiers are deliberately over-sampled '
+          + '(see <code>data/playstore_sample.meta.json</code>). Run <code>python fetch_dataset.py</code> '
+          + 'and re-run the three commands above for full-scale numbers.')
+    + '</p>';
+}
+
+function fillCategorySelect(sel){
+  const cats = [...new Set(DF.map(d=>d.category))].sort();
+  sel.innerHTML = cats.map(c=>`<option value="${c}">${c}</option>`).join('')
+    + '<option value="__custom">Other / custom…</option>';
+}
+
+function wireCategoryPair(sel, custom){
+  fillCategorySelect(sel);
+  sel.addEventListener('change', ()=>{
+    custom.classList.toggle('hidden', sel.value !== '__custom');
+    if(sel.value === '__custom') custom.focus();
+  });
+}
+
+function catValue(sel, custom){
+  return (sel.value === '__custom' ? custom.value : sel.value).trim();
+}
+
+/* ---------------- number inputs: empty => null ---------------- */
+function numOrNull(input){
+  const v = input.value.trim();
+  if(v === '') return null;
+  const n = Number(v);
+  return isFinite(n) ? n : null;
+}
+
+/* Counts (reviews) must be integers — rounds rather than sending a fraction
+   that the API would reject; mirrors the API's own rounding of counts. */
+function intOrNull(input){
+  const n = numOrNull(input);
+  return n === null ? null : Math.round(n);
+}
+
+/* ================================================================
+   SECTION 07 — Rating Predictor (M1)
+   ================================================================ */
+function contribHTML(exp){
+  if(!exp || !exp.contributions || !exp.contributions.length) return '';
+  const rows = exp.contributions.map(c=>{
+    const d = c.delta_rating != null ? c.delta_rating : c.delta_prob_predicted_class;
+    return `<li><strong>${c.feature}</strong> — ${c.direction} (Δ ${d})</li>`;
+  }).join('');
+  return `<p class="tiny">${exp.method || 'Local explanation'} — not SHAP, not causal. ${exp.reference || ''}</p>
+    <ul class="assump">${rows}</ul>`;
+}
+
+function recordHistory(entry){
+  if(typeof window.apexRecordHistory === 'function') window.apexRecordHistory(entry);
+}
+
+function drawRatingGauge(pred){
+  const node = document.getElementById('chartRatingPred');
+  if(!node || typeof Plotly === 'undefined' || pred == null) return;
+  Plotly.newPlot(node, [{
+    type: 'indicator', mode: 'gauge+number',
+    value: pred, number: { suffix: ' / 5', font: { color: '#f3f0ff' } },
+    gauge: {
+      axis: { range: [1, 5], tickcolor: '#8f86ac' },
+      bar: { color: '#2dd4ea' },
+      bgcolor: 'rgba(255,255,255,0.04)',
+      steps: [
+        { range: [1, 3], color: 'rgba(251,113,133,.25)' },
+        { range: [3, 4], color: 'rgba(251,191,98,.2)' },
+        { range: [4, 5], color: 'rgba(45,212,234,.18)' },
+      ],
+    },
+  }], {
+    paper_bgcolor: 'rgba(0,0,0,0)', font: { color: '#b1a8cf', family: 'Inter, sans-serif' },
+    margin: { t: 24, l: 24, r: 24, b: 0 },
+    title: { text: 'Predicted rating (no interval — GB does not provide one)', font: { size: 11, color: '#8f86ac' } },
+  }, { displayModeBar: false, responsive: true });
+}
+
+function initRatingForm(){
+  const sel = document.getElementById('rfCategory');
+  const custom = document.getElementById('rfCategoryCustom');
+  const form = document.getElementById('ratingForm');
+  const result = document.getElementById('ratingResult');
+  wireCategoryPair(sel, custom);
+  const paid = document.getElementById('rfPaid');
+  const price = document.getElementById('rfPrice');
+  if(paid && price){
+    paid.addEventListener('change', ()=>{ if(paid.value === 'Free') price.value = '0'; });
+  }
+  const ex = document.getElementById('rfExample');
+  if(ex){
+    ex.addEventListener('click', ()=>{
+      if(sel) sel.value = (sel.querySelector && sel.querySelector('option[value="Education"]')) ? 'Education' : (sel.value || 'Education');
+      const s = document.getElementById('rfSize'); if(s) s.value = '24';
+      if(price) price.value = '0';
+      if(paid) paid.value = 'Free';
+      const r = document.getElementById('rfReviews'); if(r) r.value = '1200';
+    });
+  }
+  const rst = document.getElementById('rfReset');
+  if(rst){
+    rst.addEventListener('click', ()=>{
+      ['rfSize','rfPrice','rfReviews'].forEach(id=>{ const n = document.getElementById(id); if(n) n.value = ''; });
+      if(paid) paid.value = 'Free';
+      result.innerHTML = '';
+    });
+  }
+
+  form.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const cat = catValue(sel, custom);
+    if(!cat){
+      result.innerHTML = '<div class="pred-error">Please choose or type a category.</div>';
+      return;
+    }
+    if(paid && paid.value === 'Paid'){
+      const p = numOrNull(price);
+      if(p == null || p <= 0){
+        result.innerHTML = '<div class="pred-error">Paid listings need a listed price greater than 0.</div>';
+        return;
+      }
+    }
+    const btn = document.getElementById('rfSubmit');
+    if(btn){ btn.disabled = true; btn.textContent = 'Predicting…'; }
+    result.innerHTML = '<p class="tiny pred-loading">Predicting…</p>';
+    try{
+      const payload = {
+        category: cat,
+        size_mb: numOrNull(document.getElementById('rfSize')),
+        price: numOrNull(document.getElementById('rfPrice')),
+        reviews: intOrNull(document.getElementById('rfReviews')),
+      };
+      const out = await predictRating(payload);
+      const tm = out.test_metrics || {};
+      const catNote = out.category_used
+        ? `<p class="tiny">Category used: <strong>${out.category_used}</strong>${out.category_changed ? ' (normalized from your input the same way the training data was)' : ''}.</p>`
+        : '';
+      const feats = out.features_used
+        ? `<p class="tiny">Inputs scored: category=${out.features_used.category}, size=${out.features_used.size_mb ?? 'imputed'}, price=${out.features_used.price}, reviews_log=${out.features_used.reviews_log}.</p>`
+        : '';
+      result.innerHTML = `
+        <div class="pred-big">${out.predicted_rating.toFixed(2)}<span> / 5 predicted rating</span></div>
+        ${out.interpretation ? `<p>${out.interpretation}</p>` : ''}
+        <ul class="assump">${(out.assumptions || []).map(a=>`<li>${a}</li>`).join('')}</ul>
+        ${catNote}${feats}${contribHTML(out.local_explanation)}
+        <p class="tiny"><strong>${out.model || 'model'}</strong> · held-out test:
+        MAE ${tm.mae?.toFixed(3)} · RMSE ${tm.rmse?.toFixed(3)} · R² ${tm.r2?.toFixed(3)}
+        (n_test = ${out.n_test ?? '—'}). ${out.warning}</p>
+        ${out.limitations ? `<p class="tiny">${out.limitations.join(' ')}</p>` : ''}
+        ${out.prediction_interval == null ? '<p class="tiny">No prediction interval is available for this model.</p>' : ''}
+        ${engineNote(out)}`;
+      drawRatingGauge(out.predicted_rating);
+      recordHistory({ type: 'rating', input: payload, output: { predicted_rating: out.predicted_rating }, model: out.model, at: new Date().toISOString() });
+    }catch(err){
+      result.innerHTML = `<div class="pred-error">Prediction failed: ${err.message}</div>`
+        + backendHint(err) + sampleNote();
+    }finally{
+      if(btn){ btn.disabled = false; btn.textContent = 'Predict rating'; }
+    }
+  });
+}
+
+function renderRatingModelCard(){
+  const el = document.getElementById('ratingModelCard');
+  const m = METRICS.models.m1_rating;
+  const tm = m.test_metrics || {};
+  el.innerHTML = `
+    <h4>Model M1 — rating regression</h4>
+    <dl class="kv">
+      <dt>Selected model</dt><dd>${m.model} (chosen by ${m.selection_metric})</dd>
+      <dt>Target</dt><dd>${m.target} (excluded from inputs)</dd>
+      <dt>Inputs</dt><dd>${m.features.join(', ')}</dd>
+      <dt>Split</dt><dd>${m.n_train} train / ${m.n_val} val / ${m.n_test} test (grouped by app name)</dd>
+      <dt>Held-out test</dt><dd>MAE ${tm.mae?.toFixed(3)} · RMSE ${tm.rmse?.toFixed(3)} · R² ${tm.r2?.toFixed(3)}</dd>
+    </dl>
+    <p class="tiny">Limitations: cross-sectional snapshot, so this is <em>not</em> a pre-launch or
+    future rating predictor; installs are excluded from inputs; weak R² is reported honestly in
+    section 09.</p>`;
+}
+
+/* ================================================================
+   SECTION 08 — Install-Tier Classifier (M2, without Reviews)
+   ================================================================ */
+function initTierForm(){
+  const sel = document.getElementById('tfCategory');
+  const custom = document.getElementById('tfCategoryCustom');
+  const form = document.getElementById('tierForm');
+  const result = document.getElementById('tierResult');
+  wireCategoryPair(sel, custom);
+
+  const paid = document.getElementById('tfPaid');
+  const price = document.getElementById('tfPrice');
+  if(paid && price){
+    paid.addEventListener('change', ()=>{ if(paid.value === 'Free') price.value = '0'; });
+  }
+  const ex = document.getElementById('tfExample');
+  if(ex){
+    ex.addEventListener('click', ()=>{
+      if(sel) sel.value = (sel.querySelector && sel.querySelector('option[value="Tools"]')) ? 'Tools' : (sel.value || 'Tools');
+      const s = document.getElementById('tfSize'); if(s) s.value = '15';
+      if(price) price.value = '0';
+      if(paid) paid.value = 'Free';
+    });
+  }
+  const rst = document.getElementById('tfReset');
+  if(rst){
+    rst.addEventListener('click', ()=>{
+      ['tfSize','tfPrice'].forEach(id=>{ const n = document.getElementById(id); if(n) n.value = ''; });
+      if(paid) paid.value = 'Free';
+      result.innerHTML = '';
+    });
+  }
+
+  form.addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const cat = catValue(sel, custom);
+    if(!cat){
+      result.innerHTML = '<div class="pred-error">Please choose or type a category.</div>';
+      return;
+    }
+    const btn = document.getElementById('tfSubmit');
+    if(btn){ btn.disabled = true; btn.textContent = 'Predicting…'; }
+    result.innerHTML = '<p class="tiny pred-loading">Predicting…</p>';
+    try{
+      const payload = {
+        category: cat,
+        size_mb: numOrNull(document.getElementById('tfSize')),
+        price: numOrNull(document.getElementById('tfPrice')),
+      };
+      const out = await predictTier(payload);
+      const order = out.tier_order || out.classes || Object.keys(out.probabilities);
+      const bars = order.map(t=>{
+        const p = out.probabilities[t] ?? 0;
+        return `<div class="prob-row">
+          <span class="prob-name">${t}</span>
+          <span class="prob-track"><span class="prob-fill" style="width:${(100*p).toFixed(1)}%"></span></span>
+          <span class="prob-val">${(100*p).toFixed(1)}%</span>
+        </div>`;
+      }).join('');
+      const tm = out.test_metrics || {};
+      const catNote = out.category_used
+        ? `<p class="tiny">Category used: <strong>${out.category_used}</strong>${out.category_changed ? ' (normalized from your input the same way the training data was)' : ''}.</p>`
+        : '';
+      result.innerHTML = `
+        <div class="tier-badge">${out.predicted_tier}</div>
+        <div class="prob-bars">${bars}</div>
+        ${out.interpretation ? `<p>${out.interpretation}</p>` : ''}
+        ${catNote}${contribHTML(out.local_explanation)}
+        <p class="tiny"><strong>${out.model || 'model'}</strong> (without Reviews) · held-out test:
+        accuracy ${tm.accuracy?.toFixed(3)} · macro-F1 ${tm['macro_f1']?.toFixed(3)}
+        · weighted-F1 ${tm['weighted_f1']?.toFixed(3)}. ${out.warning}</p>
+        ${out.limitations ? `<p class="tiny">${out.limitations.join(' ')}</p>` : ''}
+        ${engineNote(out)}`;
+      recordHistory({ type: 'tier', input: payload, output: { predicted_tier: out.predicted_tier, probabilities: out.probabilities }, model: out.model, at: new Date().toISOString() });
+    }catch(err){
+      result.innerHTML = `<div class="pred-error">Prediction failed: ${err.message}</div>`
+        + backendHint(err) + sampleNote();
+    }finally{
+      if(btn){ btn.disabled = false; btn.textContent = 'Predict install tier'; }
+    }
+  });
+}
+
+function renderConfusionMatrix(){
+  const el = document.getElementById('chart_confusion');
+  const v = METRICS.models.m2_tier.without_reviews;
+  const cm = v.test_metrics && v.test_metrics.confusion;
+  if(!cm || !cm.matrix){
+    el.innerHTML = '<p class="tiny">Confusion matrix not available.</p>';
+    return;
+  }
+  const labels = cm.labels;
+  const ann = [];
+  cm.matrix.forEach((row,i)=>row.forEach((val,j)=>{
+    ann.push({x:labels[j], y:labels[i], text:String(val), showarrow:false,
+              font:{color:'#e9e4f7', size:11, family:'JetBrains Mono'}});
+  }));
+  Plotly.newPlot(el, [{
+    type:'heatmap', z:cm.matrix, x:labels, y:labels,
+    colorscale:[[0,'#181432'],[1,'#a855f7']],
+    hovertemplate:'true %{y} → predicted %{x}<br>%{z} apps<extra></extra>',
+    colorbar:{tickfont:{color:'#8f86ac'}, len:0.8, thickness:14, outlinewidth:0},
+    xgap:2, ygap:2,
+  }], {
+    paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
+    font:{family:'Inter, sans-serif', color:'#b1a8cf', size:11},
+    margin:{t:16,l:96,r:24,b:96},
+    xaxis:{side:'top', tickangle:0, tickfont:{color:'#8f86ac'}, title:{text:'Predicted tier', font:{color:'#8f86ac', size:11}}},
+    yaxis:{autorange:'reversed', tickfont:{color:'#8f86ac'}, title:{text:'True tier', font:{color:'#8f86ac', size:11}}},
+    annotations:ann,
+  }, CONFIG);
+  const note = document.getElementById('confusionNote');
+  if(note){
+    const n = cm.matrix.reduce((s,r)=>s+r.reduce((a,b)=>a+b,0),0);
+    note.textContent = `Held-out test set (n = ${n}), final model evaluated once. `
+      + `Row = true tier, column = predicted tier. Class counts in full data: `
+      + (v.class_counts_full_data ? Object.entries(v.class_counts_full_data).map(([k,vv])=>`${k} ${vv}`).join(' · ') : '—') + '.';
+  }
+}
+
+/* ================================================================
+   SECTION 09 — Model Performance
+   ================================================================ */
+function tableHTML(headers, rows, selectedRow){
+  const thead = '<tr>' + headers.map((h,i)=>`<th class="${i===0?'':'num'}">${h}</th>`).join('') + '</tr>';
+  const tbody = rows.map((r,i)=>`<tr class="${i===selectedRow?'selected':''}">`
+    + r.map((c,j)=>`<td class="${j===0?'':'num'}">${c ?? '—'}</td>`).join('') + '</tr>').join('');
+  return `<table class="metric-table"><thead>${thead}</thead><tbody>${tbody}</tbody></table>`;
+}
+
+function renderPerfM1(){
+  const el = document.getElementById('perfM1');
+  const m = METRICS.models.m1_rating;
+  const rows = Object.entries(m.candidates).map(([name, r])=>{
+    if(!r.val) return [name, 'FAILED', r.error, '', '', ''];
+    return [name,
+      r.val.mae?.toFixed(3), r.val.rmse?.toFixed(3), r.val.r2?.toFixed(3),
+      r.test.mae?.toFixed(3), r.test.rmse?.toFixed(3), r.test.r2?.toFixed(3)];
+  });
+  el.innerHTML = tableHTML(
+    ['Model','MAE (val)','RMSE (val)','R² (val)','MAE (test)','RMSE (test)','R² (test)'],
+    rows, rows.findIndex(r=>r[0]===m.model));
+}
+
+function renderPerfM2(version){
+  const el = document.getElementById(version === 'with_reviews' ? 'perfM2a' : 'perfM2b');
+  const m = METRICS.models.m2_tier[version];
+  const rows = Object.entries(m.candidates).map(([name, r])=>{
+    if(!r.val) return [name, 'FAILED', r.error, '', '', ''];
+    return [name, r.val.accuracy?.toFixed(3), r.val['macro_f1']?.toFixed(3),
+            r.test.accuracy?.toFixed(3), r.test['macro_f1']?.toFixed(3), r.test['weighted_f1']?.toFixed(3)];
+  });
+  el.innerHTML = tableHTML(
+    ['Model','Acc (val)','Macro-F1 (val)','Acc (test)','Macro-F1 (test)','Weighted-F1 (test)'],
+    rows, rows.findIndex(r=>r[0]===m.model));
+}
+
+function renderPerClass(){
+  const el = document.getElementById('perfPerClass');
+  const m = METRICS.models.m2_tier.without_reviews;
+  const pc = (m.test_metrics && m.test_metrics.per_class) || {};
+  const rows = m.labels.map(l=>{
+    const o = pc[l] || {};
+    return [l, o.precision?.toFixed(3), o.recall?.toFixed(3), o.f1?.toFixed(3), o.support ?? 0];
+  });
+  el.innerHTML = tableHTML(['Class (test support)','Precision','Recall','F1','Support'], rows, -1);
+}
+
+function renderImportance(){
+  const el = document.getElementById('chart_importance');
+  const m = METRICS.models.m2_tier.without_reviews;
+  const imps = (m.rf_feature_importances || []).slice(0,12).reverse();
+  if(!imps.length){
+    el.innerHTML = '<p class="tiny">Random Forest importances not available (candidate did not train).</p>';
+    return;
+  }
+  Plotly.newPlot(el, [{
+    x:imps.map(p=>p[1]), y:imps.map(p=>p[0]),
+    type:'bar', orientation:'h',
+    marker:{color:imps.map((_,i)=>PURPLE_SCALE[(i%3===0)?3:(i%2?1:0)]), line:{width:0}},
+    text:imps.map(p=>p[1].toFixed(3)), textposition:'outside',
+    textfont:{color:'#8f86ac', family:'JetBrains Mono', size:10},
+    hovertemplate:'%{y}<br>importance %{x:.4f}<extra></extra>',
+  }], {
+    paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)',
+    font:{family:'Inter, sans-serif', color:'#b1a8cf', size:11},
+    margin:{t:36,l:170,r:44,b:36},
+    xaxis:{gridcolor:'rgba(168,85,247,0.08)', zerolinecolor:'rgba(168,85,247,0.15)',
+           linecolor:'rgba(168,85,247,0.2)', tickfont:{color:'#8f86ac'},
+           title:{text:'Feature importance (Random Forest candidate)', font:{color:'#8f86ac', size:11}}},
+    yaxis:{gridcolor:'rgba(168,85,247,0.08)', linecolor:'rgba(168,85,247,0.2)', tickfont:{color:'#b1a8cf', size:11}},
+    annotations:[{x:0.02, y:1.12, xref:'paper', yref:'paper', showarrow:false,
+      text:m.importances_from || 'Random Forest', font:{color:'#8f86ac', family:'JetBrains Mono', size:10}}],
+  }, CONFIG);
+}
+
+function renderCompare(){
+  const el = document.getElementById('perfCompare');
+  const a = METRICS.models.m2_tier.with_reviews;
+  const b = METRICS.models.m2_tier.without_reviews;
+  const ta = a.test_metrics || {}, tb = b.test_metrics || {};
+  const dAcc = (ta.accuracy??0) - (tb.accuracy??0);
+  const dMac = (ta['macro_f1']??0) - (tb['macro_f1']??0);
+  el.innerHTML = `
+    ${tableHTML(['Version','Accuracy (test)','Macro-F1 (test)','Weighted-F1 (test)'],
+      [
+        ['A — with Reviews', ta.accuracy?.toFixed(3), ta['macro_f1']?.toFixed(3), ta['weighted_f1']?.toFixed(3)],
+        ['B — without Reviews (primary)', tb.accuracy?.toFixed(3), tb['macro_f1']?.toFixed(3), tb['weighted_f1']?.toFixed(3)],
+      ], -1)}
+    <p class="tiny">Δ (A − B): accuracy ${dAcc>=0?'+':''}${dAcc.toFixed(3)}, macro-F1 ${dMac>=0?'+':''}${dMac.toFixed(3)}.
+    Reviews is a strong proxy for installs (apps with more installs accumulate more reviews), so
+    including it inflates fit — version B is the honest primary model. An accuracy drop alone does
+    <em>not</em> prove temporal leakage, and removing Reviews does not make every remaining feature
+    leakage-free (e.g. category and size can still carry popularity information).</p>`;
+}
+
+function renderCandidateCharts(){
+  if(typeof Plotly === 'undefined' || !METRICS) return;
+  const m1 = METRICS.models.m1_rating;
+  const el1 = document.getElementById('chartM1Compare');
+  if(el1 && m1.candidates){
+    const names = Object.keys(m1.candidates);
+    Plotly.newPlot(el1, [
+      { type:'bar', name:'MAE test (lower better)', x:names, y:names.map(n=>m1.candidates[n].test?.mae), marker:{color:'#a855f7'} },
+      { type:'bar', name:'RMSE test', x:names, y:names.map(n=>m1.candidates[n].test?.rmse), marker:{color:'#2dd4ea'} },
+    ], {
+      paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)', barmode:'group',
+      font:{color:'#b1a8cf', family:'Inter, sans-serif', size:11},
+      title:{text:'M1 candidates — test MAE / RMSE (selected: '+m1.model+')', font:{size:13, color:'#d8b4fe'}},
+      margin:{t:48,l:40,r:16,b:80}, xaxis:{tickangle:-20},
+      yaxis:{gridcolor:'rgba(168,85,247,0.08)'},
+    }, {displayModeBar:false, responsive:true});
+  }
+  const m2 = METRICS.models.m2_tier.without_reviews;
+  const el2 = document.getElementById('chartM2Compare');
+  if(el2 && m2.candidates){
+    const names = Object.keys(m2.candidates);
+    Plotly.newPlot(el2, [
+      { type:'bar', name:'Accuracy test', x:names, y:names.map(n=>m2.candidates[n].test?.accuracy), marker:{color:'#f472b6'} },
+      { type:'bar', name:'Macro-F1 test (selection)', x:names, y:names.map(n=>m2.candidates[n].test?.macro_f1), marker:{color:'#34d399'} },
+    ], {
+      paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)', barmode:'group',
+      font:{color:'#b1a8cf', family:'Inter, sans-serif', size:11},
+      title:{text:'M2-B candidates — test accuracy vs macro-F1 (selected: '+m2.model+')', font:{size:13, color:'#d8b4fe'}},
+      margin:{t:48,l:40,r:16,b:80}, xaxis:{tickangle:-20},
+      yaxis:{gridcolor:'rgba(168,85,247,0.08)'},
+    }, {displayModeBar:false, responsive:true});
+  }
+}
+
+function renderSummary(){
+  const el = document.getElementById('perfSummary');
+  const d = METRICS.dataset || {};
+  const a = METRICS.models.m2_tier.without_reviews;
+  const m1 = METRICS.models.m1_rating;
+  el.innerHTML = `
+    <dl class="kv">
+      <dt>Dataset</dt><dd>${d.source || '—'} (${d.rows_cleaned ?? '—'} cleaned rows${d.is_sample ? ', SAMPLE' : ''}) · md5 ${d.md5 || '—'}${d.sample_note ? `<br><span class="tiny">${d.sample_note}</span>` : ''}</dd>
+      <dt>Split</dt><dd>80/20 train/test before any preprocessing; GroupShuffleSplit on app name (same app never on both sides); 75/25 train/val for selection; test used exactly once</dd>
+      <dt>Seed</dt><dd>${METRICS.seed}</dd>
+      <dt>M1 inputs</dt><dd>${m1.features.join(', ')} → target ${m1.target}</dd>
+      <dt>M2 inputs (B)</dt><dd>${a.features.join(', ')} → 4 install bands</dd>
+      <dt>Tier bounds</dt><dd>${(a.tier_bounds||[]).map(([lo,hi,n])=>`${n}: [${lo.toLocaleString()}, ${hi===null?'∞':hi.toLocaleString()})`).join('; ')}</dd>
+      <dt>Class counts (full data)</dt><dd>${Object.entries(a.class_counts_full_data||{}).map(([k,v])=>`${k} ${v}`).join(' · ')}</dd>
+    </dl>
+    <ul class="limit-list">
+      <li>Installs are reported download-band <strong>lower bounds</strong>, not exact downloads.</li>
+      <li>Listed price is a price tag, <strong>not observed revenue</strong>; no revenue is estimated anywhere.</li>
+      <li>Neither model is a pre-launch or future-growth predictor: training data is a cross-sectional store snapshot and evaluation is in-sample-time.</li>
+      <li>Unknown categories at prediction time are encoded as “not seen in training”.</li>
+      ${d.is_sample ? `<li>Current numbers are from a ${d.rows_cleaned ? Number(d.rows_cleaned).toLocaleString() : ''}-row sample${d.full_dataset_rows ? ` of the ${Number(d.full_dataset_rows).toLocaleString()}-row dataset` : ''} — representative, not full-scale.</li>` : ''}
+    </ul>`;
+}
+
+function renderML(){
+  initRatingForm();
+  initTierForm();
+  (async ()=>{
+    /* Inference and the read-only metrics are independent: decide the engine
+       first so the forms are usable even when metrics.json is unreachable. */
+    await detectInference();
+    if(INFERENCE.mode === 'none'){
+      const note = 'No inference engine is available: neither the FastAPI backend '
+        + '(<code>api/health</code>) nor the exported browser bundle '
+        + '(<code>' + BROWSER_MODELS_URL + '</code>) could be loaded.';
+      ['ratingResult','tierResult'].forEach(id=>{
+        const e = document.getElementById(id);
+        if(e) unavailable(e, note, INFERENCE.error);
+      });
+    }
+    showMlNotice();
+
+    try{
+      const hit = await loadMetrics();
+      METRICS = hit.data;
+      METRICS_FROM_API = hit.viaApi;
+    }catch(err){
+      METRICS = null;
+      METRICS_FROM_API = false;
+      showMlNotice();
+      const note = 'Backend reachable but no artifacts yet? Run: python clean.py && python train_models.py';
+      ['ratingModelCard','confusionCard','perfContent'].forEach(id=>{
+        const e = document.getElementById(id);
+        if(e) unavailable(e, note, err);
+      });
+      return;
+    }
+    showMlNotice();
+    renderRatingModelCard();
+    renderConfusionMatrix();
+    renderPerfM1();
+    renderPerfM2('with_reviews');
+    renderPerfM2('without_reviews');
+    renderPerClass();
+    renderImportance();
+    renderCompare();
+    renderCandidateCharts();
+    renderSummary();
+    if(typeof window.renderExplainability === 'function') window.renderExplainability(false);
+  })();
+}
+
+/* ================================================================
+   BOOTSTRAP
+   ================================================================ */
+function initNav(){
+  /* Hash routing and active-link highlighting live in app.js (multi-view shell). */
+}
+
+function bootstrap(){
+  initNav();
+  loadApps().then(({rows, source, is_sample, degraded, errors})=>{
+    DF = rows;
+    APP_SOURCE = source;
+    APP_IS_SAMPLE = is_sample;
+    document.getElementById('rowCount').textContent = rows.length.toLocaleString();
+    document.getElementById('runTime').textContent = source;
+    const fs = document.getElementById('footSource');
+    if(fs) fs.textContent = rows.length.toLocaleString() + ' cleaned rows · ' + source;
+
+    // Never let the 11-row sample pass silently for the real dataset.
+    if(degraded){
+      const top = document.getElementById('overview');
+      if(top && top.insertAdjacentHTML){
+        top.insertAdjacentHTML('afterend',
+          '<div class="gap-banner"><strong>⚠ Showing the embedded 11-row sample</strong> — '
+          + 'the cleaned dataset could not be loaded, so every chart below describes '
+          + 'those 11 rows only.'
+          + (errors && errors.length ? ` <span class="tiny">(${errors.join(' · ')})</span>` : '')
+          + ' A page opened straight from disk (<code>file://</code>) cannot <code>fetch()</code>; '
+          + 'open the page served by <code>python app.py</code>, or keep '
+          + '<code>data/apps_bundle.js</code> (built by <code>python clean.py</code>) next to '
+          + '<code>index.html</code>.</div>');
+      }
+    }
+
+    renderKPIs();
+    renderCharts();
+    renderML();
+    if(typeof window.onApexReady === 'function') window.onApexReady();
+  });
+}
+
+document.addEventListener('DOMContentLoaded', bootstrap);

@@ -1,0 +1,3 @@
+app,category,rating,reviews,installs,size_mb,price,type,last_updated,sentiment_subjectivity
+Foo,Tools,4.2,10,1000,12.0,0.0,Free,,
+Bar,Education,1.9,5,1000000,8.0,0.0,Free,,
