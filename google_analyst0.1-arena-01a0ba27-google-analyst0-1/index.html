@@ -113,18 +113,11 @@
         <div>
           <h2><span class="stage">01</span>App Quality Benchmark</h2>
           <p class="section-desc">Size (MB) vs. user rating, bubble area &prop; reported installs (band lower
-          bound) &mdash; apps with &ge;1,000 reported installs and known size/rating only. Every category's
-          bubbles are shown by default; click a category (in the legend or the selector) to isolate its data,
-          then choose <em>All categories</em> to bring every bubble back.</p>
+          bound) &mdash; apps with &ge;1,000 reported installs and known size/rating only. Bubbles are
+          hidden by default; click one or more categories below to reveal and compare them.</p>
         </div>
       </div>
-      <div class="chart-controls" id="chart1Controls">
-        <label class="ctl-label" for="chart1CatSelect">Category</label>
-        <select id="chart1CatSelect" class="ctl-select" aria-label="Filter chart 1 by category">
-          <option value="">All categories (default)</option>
-        </select>
-        <button type="button" class="btn-ghost ctl-reset" id="chart1Reset" disabled>Show all</button>
-      </div>
+      <div class="chart-controls" id="chart1Controls"></div>
       <div class="card"><div id="chart1" class="plot tall"></div></div>
     </section>
 
