@@ -82,7 +82,6 @@
         <button type="button" class="icon-btn" id="alertBell" aria-label="Alert center">
           Alerts <span class="badge" id="alertBadge" hidden>0</span>
         </button>
-        <button type="button" class="icon-btn" id="accountBtn">Sign in</button>
       </div>
     </div>
     <div class="alert-panel" id="alertPanel" hidden></div>
@@ -113,8 +112,17 @@
         <div>
           <h2><span class="stage">01</span>App Quality Benchmark</h2>
           <p class="section-desc">Size (MB) vs. user rating, bubble area &prop; reported installs (band lower
-          bound) &mdash; apps with &ge;1,000 reported installs and known size/rating only.</p>
+          bound) &mdash; apps with &ge;1,000 reported installs and known size/rating only. Every category's
+          bubbles are shown by default; click a category (in the legend or the selector) to isolate its data,
+          then choose <em>All categories</em> to bring every bubble back.</p>
         </div>
+      </div>
+      <div class="chart-controls" id="chart1Controls">
+        <label class="ctl-label" for="chart1CatSelect">Category</label>
+        <select id="chart1CatSelect" class="ctl-select" aria-label="Filter chart 1 by category">
+          <option value="">All categories (default)</option>
+        </select>
+        <button type="button" class="btn-ghost ctl-reset" id="chart1Reset" disabled>Show all</button>
       </div>
       <div class="card"><div id="chart1" class="plot tall"></div></div>
     </section>
@@ -719,7 +727,7 @@
         <div>
           <div class="eyebrow">Workspace</div>
           <h1 class="page-title">Data Management</h1>
-          <p class="page-sub">Upload a Google Play CSV for analysis. The original APEX catalog stays the default until you explicitly select an upload. Sign in required to store files.</p>
+          <p class="page-sub">Upload a Google Play CSV for analysis. The original APEX catalog stays the default until you explicitly select an upload.</p>
         </div>
       </div>
       <div id="dataRoot"></div>
@@ -779,31 +787,6 @@
   </main>
 </div>
 
-<div class="auth-screen" id="authModal">
-  <div class="auth-card" role="dialog" aria-labelledby="authTitle" aria-modal="true">
-    <div class="auth-brand">
-      <div class="brand-mark">A</div>
-      <div>
-        <div class="brand-name">APEX</div>
-        <div class="brand-sub">Play Store Intelligence</div>
-      </div>
-    </div>
-    <div class="auth-tabs" role="tablist">
-      <button type="button" class="auth-tab is-on" id="tabLogin" data-mode="login">Log in</button>
-      <button type="button" class="auth-tab" id="tabRegister" data-mode="register">Register</button>
-    </div>
-    <h3 id="authTitle">Welcome back</h3>
-    <p class="tiny" id="authSub">Sessions use an HttpOnly cookie. Passwords are PBKDF2-hashed on the server and are never stored in the browser.</p>
-    <form id="authForm" class="stack-form" autocomplete="on">
-      <label id="authNameRow" class="is-hidden" hidden>Full name<input name="name" id="authName" minlength="2" maxlength="80" autocomplete="name" disabled></label>
-      <label>Email<input name="email" id="authEmail" type="email" required maxlength="120" autocomplete="email"></label>
-      <label>Password<input name="password" id="authPassword" type="password" required minlength="8" maxlength="128" autocomplete="current-password"></label>
-      <label id="authConfirmRow" class="is-hidden" hidden>Confirm password<input name="confirm_password" id="authConfirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" disabled></label>
-      <button type="submit" class="btn-primary" id="authSubmit">Log in</button>
-    </form>
-    <p class="form-error" id="authErr" hidden></p>
-  </div>
-</div>
 <div class="toast-host" id="toastHost"></div>
 
 <script src="./config.js"></script>
