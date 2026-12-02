@@ -225,7 +225,10 @@ async function loadApps(){
   // file:// pages cannot fetch: skip straight to the script bundle.
   if(!isFilePage()){
     try{
-      const res = await fetch(APPS_JSON_URL, {cache:'no-store'});
+      // Allow the browser to cache apps.json and revalidate via ETag/Last-Modified
+      // (the static server sends both). The dataset is a committed, versioned file,
+      // so repeat visits no longer re-download and re-parse the full 8 MB payload.
+      const res = await fetch(APPS_JSON_URL, {cache:'default'});
       if(!res.ok) throw new Error('HTTP ' + res.status);
       const payload = await res.json();
       const rows = (payload.rows || []).map(cleanRow);

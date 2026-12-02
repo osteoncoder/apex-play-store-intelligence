@@ -10,6 +10,9 @@ let DF = [];          // cleaned rows (set by bootstrap in ml_dashboard.js)
 let APP_SOURCE = '';  // human-readable dataset source
 let APP_IS_SAMPLE = false;
 
+let chart1ActiveCat = null;  // null = ALL categories shown by default (bubbles stay
+                             // visible until the user clicks a specific category)
+
 /* ---------------- shared Plotly theme (aurora, unchanged) ---------------- */
 const FONT = {family:'Inter, sans-serif', color:'#b1a8cf', size:12};
 const AX = {
@@ -75,17 +78,19 @@ function renderChart1(){
     const r = rows.filter(d=>d.category===cat);
     const sizes = r.map(d=>Math.sqrt(d.installs)/9);
     return {
-      x:r.map(d=>d.size_mb), y:r.map(d=>d.rating), mode:'markers', type:'scatter', name:cat,
+      x:r.map(d=>d.size_mb), y:r.map(d=>d.rating), mode:'markers', type:'scattergl', name:cat,
       marker:{
         size:sizes, sizemode:'area',
         sizeref: 2.0*Math.max(...sizes)/(40**2), sizemin:4,
-        color:PURPLE_SCALE[i%PURPLE_SCALE.length], opacity:0.75,
-        line:{width:1, color:'rgba(255,255,255,0.25)'},
+        color:PURPLE_SCALE[i%PURPLE_SCALE.length], opacity:0.78,
+        line:{width:0.5, color:'rgba(255,255,255,0.25)'},
       },
       customdata: r.map(d=>`${d.app}<br>Installs (band lower bound): ${d.installs.toLocaleString()}`),
       hovertemplate: '%{customdata}<br>Size: %{x:.1f} MB · Rating: %{y:.2f}<extra>'+cat+'</extra>',
     };
   });
+  // remember the category order so legend clicks & the selector map back to traces
+  el._chart1 = { cats, rows };
   Plotly.newPlot(el, traces, {
     ...layoutBase,
     margin:{t:16,l:60,r:130,b:56},
@@ -93,6 +98,67 @@ function renderChart1(){
     xaxis:{...AX, title:{text:'App size (MB)', font:{color:'#8f86ac', size:12}}},
     yaxis:{...AX, title:{text:'User rating (1–5)', font:{color:'#8f86ac', size:12}}},
   }, CONFIG);
+
+  // Click a legend entry → isolate that category (or restore all on second click).
+  // Guarded for non-browser test sandboxes that stub Plotly without .on().
+  if(el && typeof el.on === 'function' && !el._chart1Bound){
+    el.on('plotly_legendclick', (ev)=>{
+      const idx = (ev && ev.data && ev.data[0]) ? ev.data[0].curveNumber : -1;
+      const order = el._chart1 ? el._chart1.cats : [];
+      if(idx < 0 || idx >= order.length) return true;
+      const cat = order[idx];
+      applyChart1Filter(chart1ActiveCat === cat ? null : cat);
+      return false; // we manage trace visibility ourselves
+    });
+    el._chart1Bound = true;
+  }
+
+  buildChart1Controls(cats);
+  applyChart1Filter(chart1ActiveCat);
+}
+
+/* Show every category (default) or isolate ONE category's bubbles.
+   Uses Plotly.restyle (cheap) instead of a full re-plot, so clicking
+   around categories stays instant. */
+function applyChart1Filter(cat){
+  chart1ActiveCat = cat;
+  const el = document.getElementById('chart1');
+  if(el && el._chart1 && typeof Plotly.restyle === 'function'){
+    const order = el._chart1.cats;
+    const vis = order.map(c => (cat===null || c===cat) ? true : 'legendonly');
+    Plotly.restyle(el, {visible: vis});
+  }
+  syncChart1Controls();
+}
+
+/* Populate the category <select> once and wire it to the filter.
+   Wrapped so the headless smoke test (which stubs a minimal DOM) never throws. */
+function buildChart1Controls(cats){
+  let sel;
+  try { sel = document.getElementById('chart1CatSelect'); } catch(e){ sel = null; }
+  if(!sel || sel._apexBuilt) return;
+  try {
+    cats.forEach(cat=>{
+      const o = document.createElement('option');
+      o.value = cat; o.textContent = cat;
+      sel.appendChild(o);
+    });
+    sel._apexBuilt = true;
+    sel.addEventListener('change', ()=> applyChart1Filter(sel.value || null));
+    let reset;
+    try { reset = document.getElementById('chart1Reset'); } catch(e){ reset = null; }
+    if(reset) reset.addEventListener('click', ()=> applyChart1Filter(null));
+  } catch(e){ /* non-browser env — controls are optional */ }
+}
+
+/* Keep the selector + reset button in sync with the active filter. */
+function syncChart1Controls(){
+  try {
+    const sel = document.getElementById('chart1CatSelect');
+    if(sel) sel.value = chart1ActiveCat || '';
+    const reset = document.getElementById('chart1Reset');
+    if(reset) reset.disabled = (chart1ActiveCat === null);
+  } catch(e){ /* non-browser env — safe to skip */ }
 }
 
 /* ================================================================
