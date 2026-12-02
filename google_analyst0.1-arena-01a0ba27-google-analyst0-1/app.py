@@ -87,6 +87,10 @@ def load_artifacts() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     workspace_db.connect()
+    try:
+        workspace_db.ensure_admin()  # idempotent: creates default admin (admin@apex.com / 9210@admin) once
+    except Exception as exc:  # never block startup if seeding fails
+        print("warn: ensure_admin failed:", exc)
     load_artifacts()
     try:
         catalog.load()

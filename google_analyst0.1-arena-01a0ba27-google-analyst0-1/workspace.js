@@ -181,6 +181,8 @@
     if (chip && state.dataset) {
       chip.textContent = 'Dataset: ' + state.dataset.label + (state.dataset.is_default ? ' (default)' : ' (upload)');
     }
+    const btn = $('accountBtn');
+    if (btn) btn.textContent = state.user ? state.user.name : 'Sign in';
     const badge = $('alertBadge');
     if (badge) {
       badge.hidden = !(state.unread > 0);
@@ -191,6 +193,7 @@
       saveLayoutLocal(state.layout);
       applyLayout(state.layout);
     }
+    setAuthOpen(!state.user);
   }
 
   async function refreshWorkspace() {
@@ -203,10 +206,89 @@
     }
   }
 
+  let authMode = 'login';
+  function setAuthOpen(open) {
+    const modal = $('authModal');
+    if (!modal) return;
+    modal.hidden = !open;
+    document.body.classList.toggle('auth-locked', !!open);
+    if (open) setAuthMode(authMode);
+  }
+  function setAuthMode(mode) {
+    authMode = mode === 'register' ? 'register' : 'login';
+    const register = authMode === 'register';
+    const title = $('authTitle');
+    const sub = $('authSubmit');
+    const err = $('authErr');
+    const nameRow = $('authNameRow');
+    const confirmRow = $('authConfirmRow');
+    const name = $('authName');
+    const confirm = $('authConfirm');
+    const password = $('authPassword');
+    if (title) title.textContent = register ? 'Create your workspace' : 'Welcome back';
+    if (sub) sub.textContent = register ? 'Register' : 'Log in';
+    if (err) { err.hidden = true; err.textContent = ''; }
+    if (nameRow) {
+      nameRow.hidden = !register;
+      nameRow.classList.toggle('is-hidden', !register);
+    }
+    if (confirmRow) {
+      confirmRow.hidden = !register;
+      confirmRow.classList.toggle('is-hidden', !register);
+    }
+    if (name) {
+      name.required = register;
+      name.disabled = !register;
+    }
+    if (confirm) {
+      confirm.required = register;
+      confirm.disabled = !register;
+    }
+    if (password) password.autocomplete = register ? 'new-password' : 'current-password';
+    document.querySelectorAll('.auth-tab').forEach(btn => {
+      btn.classList.toggle('is-on', btn.getAttribute('data-mode') === authMode);
+    });
+  }
+  function openAuth(mode) {
+    if (mode) setAuthMode(mode);
+    setAuthOpen(true);
+  }
+
+  async function onAuthSubmit(ev) {
+    ev.preventDefault();
+    const err = $('authErr');
+    const submit = $('authSubmit');
+    if (err) { err.hidden = true; err.textContent = ''; }
+    const fd = new FormData(ev.target);
+    const body = Object.fromEntries(fd.entries());
+    if (authMode === 'register' && body.password !== body.confirm_password) {
+      if (err) { err.hidden = false; err.textContent = 'Passwords do not match'; }
+      return;
+    }
+    if (submit) { submit.disabled = true; submit.textContent = authMode === 'login' ? 'Signing in…' : 'Creating account…'; }
+    try {
+      if (authMode === 'login') await api('/api/auth/login', { method: 'POST', body });
+      else await api('/api/auth/register', { method: 'POST', body });
+      setAuthOpen(false);
+      toast(authMode === 'login' ? 'Signed in' : 'Account created');
+      await refreshWorkspace();
+      if (typeof renderWatchlist === 'function') renderWatchlist();
+    } catch (e) {
+      if (err) { err.hidden = false; err.textContent = e.message; }
+      setAuthOpen(true);
+    } finally {
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = authMode === 'register' ? 'Register' : 'Log in';
+      }
+    }
+  }
+
   async function toggleAlerts() {
     const panel = $('alertPanel');
     if (!panel) return;
     if (!panel.hidden) { panel.hidden = true; return; }
+    if (!window.APEX_USER) { openAuth('login'); toast('Sign in to manage alerts'); return; }
     panel.hidden = false;
     panel.innerHTML = '<p class="muted">Loading…</p>';
     try {
@@ -449,6 +531,11 @@
   window.renderDataCenter = async function renderDataCenter() {
     const root = $('dataRoot');
     if (!root) return;
+    if (!window.APEX_USER) {
+      root.innerHTML = '<div class="card"><p>Sign in to upload a personal CSV. The APEX default catalog remains available without an account.</p><button class="btn-primary" id="dataSign">Sign in</button></div>';
+      $('dataSign').addEventListener('click', () => openAuth('login'));
+      return;
+    }
     let list = { datasets: [], selected_dataset_id: null };
     try { list = await api('/api/datasets'); } catch (e) { /* ignore */ }
     root.innerHTML = `
@@ -536,12 +623,64 @@
     const root = $('settingsRoot');
     if (!root) return;
     const theme = document.documentElement.classList.contains('theme-light') ? 'light' : 'dark';
+    const u = window.APEX_USER;
     root.innerHTML = `<div class="card stack-form">
-      <p>Guest session. Your layout and history stay in this browser. Sign-in is disabled on this site, so preferences are kept on this device only.</p>
-      <label>Theme<select id="setTheme"><option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark (default)</option><option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option></select></label>
-      <button class="btn-primary" id="guestTheme">Apply theme</button>
+      ${u ? `<p>Signed in as <strong>${esc(u.name)}</strong> · ${esc(u.email)} · created ${esc(u.created_at)}</p>
+        <label>Display name<input id="setName" value="${esc(u.name)}"></label>
+        <label>Theme
+          <select id="setTheme"><option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark (default)</option>
+          <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option></select>
+        </label>
+        <label>Default export
+          <select id="setExport"><option value="pdf">PDF</option><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
+        </label>
+        <label>Snapshot notifications
+          <select id="setNotif"><option value="on">On</option><option value="off">Off</option></select>
+        </label>
+        <p class="tiny">Notifications fire when you run alert rules or activate a dataset. They are not a live Play Store feed.</p>
+        <button class="btn-primary" id="saveSettings">Save preferences</button>
+        <hr>
+        <h4>Change password</h4>
+        <label>Current<input id="pwOld" type="password"></label>
+        <label>New<input id="pwNew" type="password" minlength="8"></label>
+        <button class="btn-ghost" id="savePw">Update password</button>
+        <button class="btn-ghost" id="signOut">Sign out</button>` :
+        `<p>Guest session. Layout and history stay in this browser until you sign in.</p>
+         <label>Theme<select id="setTheme"><option value="dark">Dark (default)</option><option value="light">Light</option></select></label>
+         <button class="btn-primary" id="guestTheme">Apply theme</button>
+         <button class="btn-ghost" id="openAuthFromSettings">Sign in</button>`}
     </div>`;
-    $('guestTheme').onclick = () => { applyTheme($('setTheme').value); toast('Theme applied on this device'); };
+    if (u) {
+      $('setExport').value = u.export_pref || 'pdf';
+      $('setNotif').value = u.notif_pref || 'on';
+      $('saveSettings').onclick = async () => {
+        const themeV = $('setTheme').value;
+        applyTheme(themeV);
+        await api('/api/auth/profile', { method: 'PATCH', body: {
+          name: $('setName').value, theme: themeV,
+          export_pref: $('setExport').value, notif_pref: $('setNotif').value,
+        }});
+        toast('Preferences saved');
+        refreshWorkspace();
+      };
+      $('savePw').onclick = async () => {
+        try {
+          await api('/api/auth/password', { method: 'POST', body: { current_password: $('pwOld').value, new_password: $('pwNew').value } });
+          toast('Password updated');
+        } catch (e) { toast(e.message, 'err'); }
+      };
+      $('signOut').onclick = async () => {
+        await api('/api/auth/logout', { method: 'POST' });
+        window.APEX_USER = null;
+        toast('Signed out');
+        await refreshWorkspace();
+        setAuthOpen(true);
+        renderSettings();
+      };
+    } else {
+      $('guestTheme').onclick = () => { applyTheme($('setTheme').value); toast('Theme applied on this device'); };
+      $('openAuthFromSettings').onclick = () => openAuth('login');
+    }
   };
 
   const origHist = window.apexRecordHistory;
@@ -557,6 +696,11 @@
   function bind() {
     try { applyTheme(localStorage.getItem(THEME_KEY) || 'dark'); } catch (e) { /* ignore */ }
     applyLayout(loadLayout());
+    const acc = $('accountBtn');
+    if (acc) acc.addEventListener('click', async () => {
+      if (window.APEX_USER) { location.hash = '#/settings'; return; }
+      openAuth('login');
+    });
     const bell = $('alertBell');
     if (bell) bell.addEventListener('click', toggleAlerts);
     const cd = $('customizeDash');
@@ -568,6 +712,13 @@
       if (window.APEX_USER) await api('/api/me/dashboard', { method: 'PUT', body: DEFAULT_LAYOUT }).catch(() => {});
       toast('Default overview restored');
     });
+    const form = $('authForm');
+    if (form) form.addEventListener('submit', onAuthSubmit);
+    document.querySelectorAll('.auth-tab').forEach(btn => {
+      btn.addEventListener('click', () => setAuthMode(btn.getAttribute('data-mode')));
+    });
+    document.body.classList.add('auth-locked');
+    setAuthMode('login');
     refreshWorkspace();
   }
 

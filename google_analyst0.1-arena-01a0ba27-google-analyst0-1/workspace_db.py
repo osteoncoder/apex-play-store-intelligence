@@ -160,6 +160,17 @@ def create_user(name: str, email: str, password: str) -> dict:
     return get_user(cur.lastrowid)
 
 
+def ensure_admin(email: str = "admin@apex.com", password: str = "9210@admin", name: str = "Admin") -> None:
+    """Idempotently create the default admin account so the site owner can always
+    sign in with a known password. Never modifies or removes existing accounts."""
+    if get_user_by_email(email):
+        return
+    try:
+        create_user(name, email, password)
+    except sqlite3.IntegrityError:
+        pass  # already present (e.g. concurrent startup)
+
+
 def get_user(user_id: int) -> dict | None:
     return _row(connect().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
