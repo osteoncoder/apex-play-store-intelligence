@@ -10,8 +10,10 @@ let DF = [];          // cleaned rows (set by bootstrap in ml_dashboard.js)
 let APP_SOURCE = '';  // human-readable dataset source
 let APP_IS_SAMPLE = false;
 
-let chart1ActiveCat = null;  // null = ALL categories shown by default (bubbles stay
-                             // visible until the user clicks a specific category)
+let chart1Selected = new Set();  // categories whose bubbles are shown. Default: NONE —
+                                  // bubbles stay hidden until the user clicks a category.
+let chart1Chips = {};            // category -> chip <button> element
+let chart1AllBtn = null, chart1ClearBtn = null;
 
 /* ---------------- shared Plotly theme (aurora, unchanged) ---------------- */
 const FONT = {family:'Inter, sans-serif', color:'#b1a8cf', size:12};
@@ -66,6 +68,8 @@ function renderKPIs(){
    CHART 1 — Quality Benchmark (kept: valid data-driven scatter)
    Size vs rating, bubble area ∝ reported installs (band lower bound).
    ================================================================ */
+/* Bubbles are hidden by default — clicking a category (chip) toggles that
+   category's bubbles on, so the user can compare one or more categories. */
 function renderChart1(){
   const el = document.getElementById('chart1');
   const rows = DF.filter(d => isFinite(d.installs) && d.installs>=1000 && isFinite(d.rating) && isFinite(d.size_mb));
@@ -79,85 +83,110 @@ function renderChart1(){
     const sizes = r.map(d=>Math.sqrt(d.installs)/9);
     return {
       x:r.map(d=>d.size_mb), y:r.map(d=>d.rating), mode:'markers', type:'scattergl', name:cat,
+      visible:false,  // hidden by default; shown when the user picks the category
       marker:{
         size:sizes, sizemode:'area',
         sizeref: 2.0*Math.max(...sizes)/(40**2), sizemin:4,
-        color:PURPLE_SCALE[i%PURPLE_SCALE.length], opacity:0.78,
+        color:PURPLE_SCALE[i%PURPLE_SCALE.length], opacity:0.82,
         line:{width:0.5, color:'rgba(255,255,255,0.25)'},
       },
       customdata: r.map(d=>`${d.app}<br>Installs (band lower bound): ${d.installs.toLocaleString()}`),
       hovertemplate: '%{customdata}<br>Size: %{x:.1f} MB · Rating: %{y:.2f}<extra>'+cat+'</extra>',
     };
   });
-  // remember the category order so legend clicks & the selector map back to traces
+  // remember the category order so chip clicks map back to traces
   el._chart1 = { cats, rows };
   Plotly.newPlot(el, traces, {
     ...layoutBase,
-    margin:{t:16,l:60,r:130,b:56},
-    legend:legendV,
+    margin:{t:16,l:60,r:24,b:56},
+    showlegend:false,  // the chip bar below is the category selector / colour key
     xaxis:{...AX, title:{text:'App size (MB)', font:{color:'#8f86ac', size:12}}},
     yaxis:{...AX, title:{text:'User rating (1–5)', font:{color:'#8f86ac', size:12}}},
   }, CONFIG);
 
-  // Click a legend entry → isolate that category (or restore all on second click).
-  // Guarded for non-browser test sandboxes that stub Plotly without .on().
-  if(el && typeof el.on === 'function' && !el._chart1Bound){
-    el.on('plotly_legendclick', (ev)=>{
-      const idx = (ev && ev.data && ev.data[0]) ? ev.data[0].curveNumber : -1;
-      const order = el._chart1 ? el._chart1.cats : [];
-      if(idx < 0 || idx >= order.length) return true;
-      const cat = order[idx];
-      applyChart1Filter(chart1ActiveCat === cat ? null : cat);
-      return false; // we manage trace visibility ourselves
-    });
-    el._chart1Bound = true;
-  }
-
   buildChart1Controls(cats);
-  applyChart1Filter(chart1ActiveCat);
+  applyChart1Selection();
 }
 
-/* Show every category (default) or isolate ONE category's bubbles.
-   Uses Plotly.restyle (cheap) instead of a full re-plot, so clicking
-   around categories stays instant. */
-function applyChart1Filter(cat){
-  chart1ActiveCat = cat;
+/* Toggle a category's bubbles on/off. Several can be on at once for comparison. */
+function chart1Toggle(cat){
+  if(chart1Selected.has(cat)) chart1Selected.delete(cat);
+  else chart1Selected.add(cat);
+  applyChart1Selection();
+}
+
+/* Reflect the current selection into the chart. Cheap Plotly.restyle (no re-plot),
+   so toggling categories stays instant. */
+function applyChart1Selection(){
   const el = document.getElementById('chart1');
   if(el && el._chart1 && typeof Plotly.restyle === 'function'){
     const order = el._chart1.cats;
-    const vis = order.map(c => (cat===null || c===cat) ? true : 'legendonly');
+    const vis = order.map(c => chart1Selected.has(c));
     Plotly.restyle(el, {visible: vis});
   }
   syncChart1Controls();
 }
 
-/* Populate the category <select> once and wire it to the filter.
-   Wrapped so the headless smoke test (which stubs a minimal DOM) never throws. */
+/* Build the category chip bar (toggle + Show all / Clear). Wrapped so the headless
+   smoke test (which stubs a minimal DOM) never throws. Bubbles stay hidden until a
+   chip is clicked. */
 function buildChart1Controls(cats){
-  let sel;
-  try { sel = document.getElementById('chart1CatSelect'); } catch(e){ sel = null; }
-  if(!sel || sel._apexBuilt) return;
+  const host = document.getElementById('chart1Controls');
+  if(!host || host._apexBuilt) return;
   try {
-    cats.forEach(cat=>{
-      const o = document.createElement('option');
-      o.value = cat; o.textContent = cat;
-      sel.appendChild(o);
+    host.innerHTML = '';
+    const hint = document.createElement('div');
+    hint.className = 'ctl-hint';
+    hint.textContent = 'Bubbles are hidden by default — click one or more categories to compare them.';
+    host.appendChild(hint);
+    const row = document.createElement('div');
+    row.className = 'ctl-chips';
+    cats.forEach((cat,i)=>{
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ctl-chip';
+      b.textContent = cat;
+      const col = PURPLE_SCALE[i % PURPLE_SCALE.length];
+      b.style.setProperty('--chip', col);
+      b.addEventListener('click', ()=> chart1Toggle(cat));
+      chart1Chips[cat] = b;
+      row.appendChild(b);
     });
-    sel._apexBuilt = true;
-    sel.addEventListener('change', ()=> applyChart1Filter(sel.value || null));
-    let reset;
-    try { reset = document.getElementById('chart1Reset'); } catch(e){ reset = null; }
-    if(reset) reset.addEventListener('click', ()=> applyChart1Filter(null));
+    host.appendChild(row);
+    const actions = document.createElement('div');
+    actions.className = 'ctl-actions';
+    const all = document.createElement('button');
+    all.type = 'button'; all.className = 'btn-ghost'; all.textContent = 'Show all';
+    all.addEventListener('click', chart1ShowAll);
+    const clr = document.createElement('button');
+    clr.type = 'button'; clr.className = 'btn-ghost'; clr.textContent = 'Clear';
+    clr.addEventListener('click', chart1Clear);
+    actions.appendChild(all); actions.appendChild(clr);
+    host.appendChild(actions);
+    chart1AllBtn = all; chart1ClearBtn = clr;
+    host._apexBuilt = true;
   } catch(e){ /* non-browser env — controls are optional */ }
 }
 
-/* Keep the selector + reset button in sync with the active filter. */
+function chart1ShowAll(){
+  const el = document.getElementById('chart1');
+  if(el && el._chart1) el._chart1.cats.forEach(c => chart1Selected.add(c));
+  applyChart1Selection();
+}
+function chart1Clear(){
+  chart1Selected.clear();
+  applyChart1Selection();
+}
+
+/* Keep the chips + buttons in sync with the current selection. */
 function syncChart1Controls(){
   try {
-    const sel = document.getElementById('chart1CatSelect');
-    if(sel) sel.value = chart1ActiveCat || '';
-    const reset = document.getElementById('chart1Reset');
-    if(reset) reset.disabled = (chart1ActiveCat === null);
+    const total = Object.keys(chart1Chips).length;
+    Object.keys(chart1Chips).forEach(cat=>{
+      chart1Chips[cat].classList.toggle('is-on', chart1Selected.has(cat));
+    });
+    if(chart1ClearBtn) chart1ClearBtn.disabled = (chart1Selected.size === 0);
+    if(chart1AllBtn) chart1AllBtn.disabled = (total > 0 && chart1Selected.size === total);
   } catch(e){ /* non-browser env — safe to skip */ }
 }
 

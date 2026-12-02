@@ -251,6 +251,24 @@ section.viz-section{margin-bottom:56px; scroll-margin-top:24px;}
 .chart-controls .ctl-select:focus{outline:none; border-color:var(--purple,#a855f7); box-shadow:0 0 0 3px rgba(168,85,247,0.18);}
 .chart-controls .ctl-reset{padding:8px 14px; border-radius:10px;}
 .chart-controls .ctl-reset:disabled{opacity:.45; cursor:not-allowed;}
+/* ---- Chart 1 category chips (hidden-by-default, click to compare) ---- */
+.ctl-hint{width:100%; font-size:12px; color:var(--text-mid,#8f86ac); margin-bottom:2px;}
+.ctl-chips{display:flex; flex-wrap:wrap; gap:7px; width:100%;}
+.ctl-chip{
+  --chip:#a855f7;
+  border:1px solid color-mix(in srgb, var(--chip) 45%, transparent);
+  background:color-mix(in srgb, var(--chip) 12%, transparent);
+  color:var(--text-hi,#f3f0ff); font:600 12px/1 'Inter',sans-serif;
+  padding:6px 11px; border-radius:999px; cursor:pointer; transition:.15s ease;
+}
+.ctl-chip:hover{border-color:var(--chip);}
+.ctl-chip.is-on{
+  background:var(--chip); color:#0a0612; border-color:var(--chip);
+  box-shadow:0 0 0 2px color-mix(in srgb, var(--chip) 30%, transparent);
+}
+.ctl-actions{display:flex; gap:8px; width:100%; margin-top:10px;}
+.ctl-actions .btn-ghost{padding:7px 14px; border-radius:9px;}
+.ctl-actions .btn-ghost:disabled{opacity:.4; cursor:not-allowed;}
 @media (max-width:760px){
   .chart-controls .ctl-select{min-width:100%;}
 }
